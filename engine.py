@@ -243,7 +243,7 @@ def read_workbook(path):
             yield sheet,green,SheetRows(z,fn,shared)
 
 # Naikkan versi ini bila cara membaca/memetakan Excel berubah, agar file yang sama diproses ulang.
-PARSER_VERSION='5.3-judul-kolom'
+PARSER_VERSION='5.3-komponen-set'
 
 def file_sha256(path):
     h=hashlib.sha256(PARSER_VERSION.encode()+b'|')
@@ -309,14 +309,20 @@ def try_detect_mapping(sample):
         if ok:return mapping,f'Geser {delta:+d} kolom; {reason}'
     return None,None
 
+MONEY_KEYS=('hpp','tok_price','tok_fee','tok_rate','tok_margin','shp_price','shp_fee','shp_rate','shp_margin')
+
+def _blank(v):
+    return v is None or (isinstance(v,str) and not v.strip())
+
 def assess_mapping(rows,mapping,require_nonzero=False):
     """Validate candidate on sample product rows; reject blind cross-template offset matches."""
-    inspected=0;checks=0;matched=0;sku_count=0;numeric_count=0;skus=set()
+    inspected=0;checks=0;matched=0;sku_count=0;numeric_count=0;skus=set();priced=0
     for rn,r in rows:
         if rn<5:continue
         sku=str(r.get(mapping['sku'],'') or '').strip()
         if not sku or sku.upper() in ('SKU','NAMA SKU'):continue
-        inspected+=1;sku_count+=bool(re.search('[A-Za-z0-9]',sku));skus.add(sku)
+        inspected+=1;sku_count+=bool(re.search('[A-Za-z0-9]',sku))
+        if any((num(r.get(mapping[k[0]])) or 0)>0 for k in MARKETS.values()):skus.add(sku);priced+=1
         if num(r.get(mapping['hpp'])) is not None:numeric_count+=1
         for _,keys in MARKETS.items():
             p,f,rate,_=keys
@@ -331,7 +337,7 @@ def assess_mapping(rows,mapping,require_nonzero=False):
     ratio=matched/checks
     if ratio<0.80:return False,f'Perhitungan komisi tidak cocok ({matched}/{checks} contoh); mapping ditahan'
     if sku_count/inspected<0.8:return False,'Kolom SKU tidak meyakinkan'
-    if inspected>=5 and len(skus)/inspected<0.5:return False,f'Kolom SKU tidak meyakinkan: hanya {len(skus)} nilai berbeda dari {inspected} baris'
+    if priced>=5 and len(skus)/priced<0.5:return False,f'Kolom SKU tidak meyakinkan: hanya {len(skus)} nilai berbeda dari {priced} baris berharga'
     return True,f'Terverifikasi {matched}/{checks} perhitungan ({ratio:.0%}) pada sampel'
 
 def validate(rec):
@@ -441,7 +447,7 @@ def sync_many(paths, db_path, overrides=None):
             if old and old['last_hash']==filehash and not has_override:
                 results.append({'file':filename,'status':'UNCHANGED','run_id':old['last_run']});continue
             now=datetime.now(timezone.utc).isoformat()
-            parsed=[];maprows=[];skipped=[];countsheet=0;source=0;issues=0
+            parsed=[];maprows=[];skipped=[];countsheet=0;source=0;issues=0;component_rows=0
             for sheet,green,iterator in read_workbook(path):
                 if not green:continue
                 countsheet+=1
@@ -471,6 +477,8 @@ def sync_many(paths, db_path, overrides=None):
                     if rn<5:continue
                     sku=str(r.get(mapping['sku'],'') or '').strip()
                     if not sku or sku.upper() in ('SKU','NAMA SKU'):continue
+                    if all(_blank(r.get(mapping[k])) for k in MONEY_KEYS):
+                        component_rows+=1;continue   # komponen isi set / baris keterangan: bukan produk yang dijual
                     source+=1
                     for market,keys in MARKETS.items():
                         p,f,rate,margin=keys
@@ -500,7 +508,7 @@ def sync_many(paths, db_path, overrides=None):
                 con.commit()
             except Exception:
                 con.rollback();raise
-            results.append({'file':filename,'status':'IMPORTED','run_id':rid,'green_sheets':countsheet,'validated_sheets':sum(x[2]=='VALIDATED' for x in maprows),'source_rows':source,'records':len(parsed),'issues':issues,'skipped':skipped})
+            results.append({'file':filename,'status':'IMPORTED','run_id':rid,'green_sheets':countsheet,'validated_sheets':sum(x[2]=='VALIDATED' for x in maprows),'source_rows':source,'records':len(parsed),'issues':issues,'component_rows':component_rows,'skipped':skipped})
     finally:con.close()
     return results
 

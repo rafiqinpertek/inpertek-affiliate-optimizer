@@ -24,6 +24,7 @@
 1. **Dari judul kolom (utama):** SKU, NAMA, HPP di baris 1–4; lalu di bagian SHOP TOKOPEDIA dan SHOPEE (judul di baris 1) dicari HARGA JUAL (INC), AFF (nominal; tarif = kolom sebelahnya), dan L/R. Dipakai bila semua judul ditemukan dan hitungannya terverifikasi.
 2. **Posisi standar** (D, E, N, CC, DA, DB, DH, EM, FL, FM, FS).
 3. **Tebakan geser kolom (terakhir):** hanya diterima bila dibuktikan komisi nyata (nominal > 0) dan kolom SKU berisi nilai yang beragam.
+- **Baris komponen/keterangan** (SKU terisi tetapi HPP, harga, komisi, dan margin semuanya kosong, misalnya isi paket di sheet ARBOR SET) dilewati: bukan produk yang dijual, jadi tidak ikut cek duplikat. Sel berisi error rumus (mis. `#N/A`) tetap dicatat di validasi.
 - `PARSER_VERSION` di `engine.py` ikut masuk sidik file, jadi saat cara baca diperbarui, file yang sama diproses ulang.
 
 ## Performa

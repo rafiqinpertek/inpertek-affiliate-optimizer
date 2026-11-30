@@ -301,7 +301,7 @@ with st.sidebar:
                 st.session_state['upload_round']=st.session_state.get('upload_round',0)+1
                 for r in results:
                     if r['status']=='IMPORTED':
-                        st.success(f"{r['file']}: {r['validated_sheets']}/{r['green_sheets']} sheet terverifikasi; {r['records']} baris marketplace; {r['issues']} catatan validasi")
+                        st.success(f"{r['file']}: {r['validated_sheets']}/{r['green_sheets']} sheet terverifikasi; {r['records']} baris marketplace; {r['issues']} catatan validasi"+(f"; {r['component_rows']} baris komponen/keterangan tanpa harga dilewati" if r.get('component_rows') else ''))
                         for s in r['skipped'][:15]:st.warning(f"{r['file']} · {s['sheet']}: {s['reason']}")
                     elif r['status']=='UNCHANGED':st.info(f"{r['file']}: file sama dengan snapshot terakhir; tidak diimpor ulang.")
                     else:st.warning(f"{r['file']}: {r['status']}")
