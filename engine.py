@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS sheet_maps(master_id TEXT,sheet TEXT,map_json TEXT,st
 CREATE TABLE IF NOT EXISTS changes(run_id INTEGER,master_id TEXT,sheet TEXT,marketplace TEXT,sku TEXT,field TEXT,old_value TEXT,new_value TEXT,kind TEXT);
 CREATE INDEX IF NOT EXISTS idx_changes_master ON changes(master_id,run_id);
 CREATE TABLE IF NOT EXISTS custom_maps(master_id TEXT,sheet TEXT,map_json TEXT,PRIMARY KEY(master_id,sheet));
+CREATE TABLE IF NOT EXISTS sheet_reports(run_id INTEGER,master_id TEXT,position INTEGER,sheet TEXT,status TEXT,method TEXT,reason TEXT,products INTEGER,ok_products INTEGER,issue_products INTEGER,components INTEGER,warning TEXT,no_sku INTEGER);
+CREATE INDEX IF NOT EXISTS idx_reports_run ON sheet_reports(run_id);
+CREATE TABLE IF NOT EXISTS component_rows(run_id INTEGER,master_id TEXT,sheet TEXT,source_row INTEGER,sku TEXT,name TEXT);
+CREATE INDEX IF NOT EXISTS idx_components_run ON component_rows(run_id);
 '''
 
 # Skema setara untuk Postgres (Neon). DOUBLE PRECISION dipakai agar angka Rupiah tidak kehilangan presisi.
@@ -36,9 +40,17 @@ PG_DDL=[
  'CREATE TABLE IF NOT EXISTS changes(run_id BIGINT,master_id TEXT,sheet TEXT,marketplace TEXT,sku TEXT,field TEXT,old_value TEXT,new_value TEXT,kind TEXT)',
  'CREATE INDEX IF NOT EXISTS idx_changes_master ON changes(master_id,run_id)',
  'CREATE TABLE IF NOT EXISTS custom_maps(master_id TEXT,sheet TEXT,map_json TEXT,PRIMARY KEY(master_id,sheet))',
+ 'CREATE TABLE IF NOT EXISTS sheet_reports(run_id BIGINT,master_id TEXT,position INTEGER,sheet TEXT,status TEXT,method TEXT,reason TEXT,products INTEGER,ok_products INTEGER,issue_products INTEGER,components INTEGER,warning TEXT,no_sku INTEGER)',
+ 'ALTER TABLE sheet_reports ADD COLUMN IF NOT EXISTS no_sku INTEGER',
+ 'CREATE INDEX IF NOT EXISTS idx_reports_run ON sheet_reports(run_id)',
+ 'CREATE TABLE IF NOT EXISTS component_rows(run_id BIGINT,master_id TEXT,sheet TEXT,source_row INTEGER,sku TEXT,name TEXT)',
+ 'CREATE INDEX IF NOT EXISTS idx_components_run ON component_rows(run_id)',
+ 'ALTER TABLE items ADD COLUMN IF NOT EXISTS detail TEXT',
 ]
 
-ITEM_COLS=('run_id','master_id','sheet','source_row','marketplace','sku','name','hpp','price','old_fee','old_pct','old_margin','validation')
+ITEM_COLS=('run_id','master_id','sheet','source_row','marketplace','sku','name','hpp','price','old_fee','old_pct','old_margin','validation','detail')
+REPORT_COLS=('run_id','master_id','position','sheet','status','method','reason','products','ok_products','issue_products','components','warning','no_sku')
+COMPONENT_COLS=('run_id','master_id','sheet','source_row','sku','name')
 CHANGE_COLS=('run_id','master_id','sheet','marketplace','sku','field','old_value','new_value','kind')
 
 def is_postgres(target):
@@ -58,6 +70,10 @@ class Database:
             self.con.commit()
         else:
             self.con=sqlite3.connect(target,timeout=30);self.con.row_factory=sqlite3.Row;self.con.executescript(DDL)
+            if 'detail' not in [r[1] for r in self.con.execute('PRAGMA table_info(items)')]:
+                self.con.execute('ALTER TABLE items ADD COLUMN detail TEXT');self.con.commit()
+            if 'no_sku' not in [r[1] for r in self.con.execute('PRAGMA table_info(sheet_reports)')]:
+                self.con.execute('ALTER TABLE sheet_reports ADD COLUMN no_sku INTEGER');self.con.commit()
     def _sql(self,sql):
         return sql.replace('?','%s') if self.kind=='postgres' else sql
     def execute(self,sql,params=()):
@@ -118,6 +134,8 @@ def num(v):
         return n if math.isfinite(n) else None
     except (ValueError,TypeError):return None
 
+UNCALCULATED='#RUMUS_BELUM_DIHITUNG'
+
 def cell_value(c,shared):
     v=c.find(M+'v')
     if v is not None and v.text is not None:
@@ -126,6 +144,7 @@ def cell_value(c,shared):
             except (ValueError,IndexError):return None
         return v.text
     if c.get('t')=='inlineStr':return ''.join(e.text or '' for e in c.iter(M+'t'))
+    if v is None and c.find(M+'f') is not None:return UNCALCULATED   # rumus tanpa hasil tersimpan
     return None
 
 _DIGITS='0123456789'
@@ -216,6 +235,63 @@ class SheetRows:
                 if not chunk:break
         if cur is not None:yield cur,vals
 
+INDEXED_COLORS=['000000','FFFFFF','FF0000','00FF00','0000FF','FFFF00','FF00FF','00FFFF','000000','FFFFFF','FF0000','00FF00','0000FF','FFFF00','FF00FF','00FFFF',
+ '800000','008000','000080','808000','800080','008080','C0C0C0','808080','9999FF','993366','FFFFCC','CCFFFF','660066','FF8080','0066CC','CCCCFF',
+ '000080','FF00FF','FFFF00','00FFFF','800080','800000','008080','0000FF','00CCFF','CCFFFF','CCFFCC','FFFF99','99CCFF','FF99CC','CC99FF','FFCC99',
+ '3366FF','33CCCC','99CC00','FFCC00','FF9900','FF6600','666699','969696','003366','339966','003300','333300','993300','993366','333399','333333']
+
+def _theme_colors(z,targets):
+    """Warna tema workbook dalam urutan indeks Excel: lt1, dk1, lt2, dk2, accent1-6, hlink, folHlink."""
+    names=set(z.namelist())
+    for t in targets+['theme/theme1.xml']:
+        fn=t.lstrip('/') if t.startswith('/') else posixpath.normpath(posixpath.join('xl',t))
+        if fn not in names:continue
+        try:root=ET.fromstring(z.read(fn))
+        except ET.ParseError:continue
+        scheme=next((e for e in root.iter() if e.tag.endswith('clrScheme')),None)
+        if scheme is None:continue
+        vals={}
+        for child in scheme:
+            key=child.tag.split('}')[-1];col=None
+            for c in child:
+                col=c.get('val') if c.tag.endswith('srgbClr') else (c.get('lastClr') or col)
+            vals[key]=col
+        order=['lt1','dk1','lt2','dk2','accent1','accent2','accent3','accent4','accent5','accent6','hlink','folHlink']
+        return [vals.get(k) for k in order]
+    return []
+
+def _apply_tint(hexrgb,tint):
+    import colorsys
+    r,g,b=(int(hexrgb[i:i+2],16)/255 for i in (0,2,4))
+    h,l,s=colorsys.rgb_to_hls(r,g,b)
+    l=l*(1+tint) if tint<0 else l*(1-tint)+tint
+    r,g,b=colorsys.hls_to_rgb(h,max(0,min(1,l)),s)
+    return ''.join(f'{round(x*255):02X}' for x in (r,g,b))
+
+def tab_color_hex(attrs,theme):
+    """Atribut <tabColor> (rgb / theme / indexed, opsional tint) -> RRGGBB."""
+    a=dict((k.decode(),v.decode()) for k,v in re.findall(rb'(\w+)="([^"]*)"',attrs))
+    col=None
+    if a.get('rgb'):col=a['rgb'][-6:].upper()
+    elif a.get('theme') is not None:
+        try:col=theme[int(a['theme'])]
+        except (ValueError,IndexError,TypeError):col=None
+    elif a.get('indexed') is not None:
+        try:col=INDEXED_COLORS[int(a['indexed'])]
+        except (ValueError,IndexError):col=None
+    if not col or not re.fullmatch('[0-9A-Fa-f]{6}',col):return None
+    try:tint=float(a.get('tint',0))
+    except ValueError:tint=0
+    return _apply_tint(col.upper(),tint) if tint else col.upper()
+
+def is_green(hexrgb):
+    """Tab dianggap hijau bila rona warnanya hijau (termasuk hijau muda/tua), bukan hanya kode 92D050."""
+    if not hexrgb:return False
+    import colorsys
+    r,g,b=(int(hexrgb[i:i+2],16)/255 for i in (0,2,4))
+    h,s,v=colorsys.rgb_to_hsv(r,g,b)
+    return 70<=h*360<=170 and s>=0.15 and v>=0.25
+
 def read_workbook(path):
     """Yield worksheet name, color flag and row iterator; zip remains open during iteration."""
     with zipfile.ZipFile(path) as z:
@@ -229,21 +305,26 @@ def read_workbook(path):
         wb=ET.fromstring(z.read('xl/workbook.xml'))
         rel=ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))
         relmap={e.get('Id'):e.get('Target') for e in rel}
+        theme=_theme_colors(z,[e.get('Target') for e in rel if (e.get('Type') or '').endswith('/theme')])
         for sh in wb.find(M+'sheets'):
             sheet=sh.get('name');target=relmap.get(sh.get('{'+REL+'}id'),'')
             fn=target.lstrip('/') if target.startswith('/') else posixpath.normpath(posixpath.join('xl',target))
             if fn not in names:continue
-            with z.open(fn) as fh:prefix=fh.read(40000)
-            match=re.search(rb'<(?:\w+:)?sheetPr\b.*?</(?:\w+:)?sheetPr>',prefix,re.S)
-            # Fallback to root sheetPr node when prefix namespaces have uncommon attributes.
-            green=False
-            if match:
-                c=re.search(rb'<(?:\w+:)?tabColor\b[^>]*\brgb="([0-9a-fA-F]+)"',match.group(0))
-                green=bool(c and c.group(1).decode().upper().endswith('92D050'))
-            yield sheet,green,SheetRows(z,fn,shared)
+            prefix=b''
+            with z.open(fn) as fh:
+                while len(prefix)<2_000_000:
+                    chunk=fh.read(65536)
+                    if not chunk:break
+                    prefix+=chunk
+                    if re.search(rb'<(?:\w+:)?sheetData\b',prefix):break
+            head=re.split(rb'<(?:\w+:)?sheetData\b',prefix,maxsplit=1)[0]
+            tc=re.search(rb'<(?:\w+:)?tabColor\b([^>]*)',head)
+            color=tab_color_hex(tc.group(1),theme) if tc else None
+            rows=SheetRows(z,fn,shared);rows.tab_color=color
+            yield sheet,is_green(color),rows
 
 # Naikkan versi ini bila cara membaca/memetakan Excel berubah, agar file yang sama diproses ulang.
-PARSER_VERSION='5.3-komponen-set'
+PARSER_VERSION='5.3-audit-lengkap'
 
 def file_sha256(path):
     h=hashlib.sha256(PARSER_VERSION.encode()+b'|')
@@ -432,6 +513,31 @@ def diff_changes(rid, master_id, prev_rows, cur_rows):
                 if v1!=v2:change_rows.append((rid,master_id,*k,fld,str(v1),str(v2),'MODIFIED'))
     return change_rows
 
+MARKET_LABEL={'TOKOPEDIA':'Tokopedia','SHOPEE':'Shopee'}
+VALIDATION_TEXT={'SKU_KOSONG':'SKU kosong','HARGA_TIDAK_VALID':'harga jual kosong/0','KOMISI_TIDAK_VALID':'AFF % kosong atau di luar 0-100%',
+                 'BIAYA_AFF_TIDAK_VALID':'AFF Rp kosong/negatif','MARGIN_TIDAK_VALID':'L/R kosong','HPP_TIDAK_VALID':'HPP kosong/negatif',
+                 'BIAYA_KOMISI_TIDAK_COCOK':'AFF Rp tidak sama dengan harga x AFF %'}
+
+def cell_detail(r,mapping,market,rn,rec):
+    """Sebut alamat sel yang membuat baris ini tidak valid, mis. 'CC38 Harga jual Tokopedia kosong'."""
+    p,f,rate,margin=MARKETS[market];mk=MARKET_LABEL.get(market,market);out=[]
+    for key,lbl in (('hpp','HPP'),(p,f'Harga jual {mk}'),(f,f'AFF Rp {mk}'),(rate,f'AFF % {mk}'),(margin,f'L/R {mk}')):
+        col=mapping[key];raw=r.get(col);ref=f'{col}{rn}';v=num(raw)
+        if _blank(raw):out.append(f'{ref} {lbl} kosong')
+        elif raw==UNCALCULATED:out.append(f'{ref} {lbl} berisi rumus yang belum dihitung (buka lalu simpan ulang file di Excel)')
+        elif v is None:out.append(f'{ref} {lbl} = {str(raw)[:20]}')
+        elif key==p and v<=0:out.append(f'{ref} {lbl} = 0')
+        elif key=='hpp' and v<0:out.append(f'{ref} {lbl} negatif')
+    if not out and 'BIAYA_KOMISI_TIDAK_COCOK' in rec['validation']:
+        out.append(f'{mapping[f]}{rn} AFF Rp {mk} tidak sama dengan {mapping[p]}{rn} x {mapping[rate]}{rn}')
+    if not out:out=[VALIDATION_TEXT.get(x.strip(),x.strip()) for x in rec['validation'].split(';') if x.strip()!='SKU_KOSONG']
+    return '; '.join(out)
+
+def looks_like_product_sheet(head_rows):
+    """Sheet tidak hijau yang punya judul SKU dan HARGA JUAL (INC): kemungkinan berisi data produk."""
+    labels={_norm_label(v) for _,vals in head_rows for v in vals.values()}
+    return 'SKU' in labels and 'HARGA JUAL (INC)' in labels
+
 def sync_many(paths, db_path, overrides=None):
     """Independent source snapshot for each master; transaction per file. Invalid tabs skipped."""
     overrides=overrides or {};results=[]
@@ -448,56 +554,102 @@ def sync_many(paths, db_path, overrides=None):
                 results.append({'file':filename,'status':'UNCHANGED','run_id':old['last_run']});continue
             now=datetime.now(timezone.utc).isoformat()
             parsed=[];maprows=[];skipped=[];countsheet=0;source=0;issues=0;component_rows=0
-            for sheet,green,iterator in read_workbook(path):
-                if not green:continue
+            reports=[];components=[];raw_rows={}
+            for position,(sheet,green,iterator) in enumerate(read_workbook(path)):
+                if not green:
+                    head=[]
+                    for rn,r in iterator:
+                        if rn>4:break
+                        head.append((rn,r))
+                    if looks_like_product_sheet(head):
+                        reports.append({'position':position,'sheet':sheet,'status':'TIDAK HIJAU','method':'-','reason':'Tab tidak berwarna hijau, sheet tidak diproses',
+                                        'products':0,'ok_products':0,'issue_products':0,'components':0,'warning':'Berisi judul SKU dan HARGA JUAL (INC). Warnai tab hijau bila sheet ini perlu dianalisis.'})
+                    continue
                 countsheet+=1
                 it=iter(iterator);sample=[]
                 for j,(rn,r) in enumerate(it):
                     sample.append((rn,r))
                     if j>=85:break
                 mapping=overrides.get((master_id,sheet))
-                ok=False;reason=''
+                ok=False;reason='';method='Mapping manual' if mapping else ''
                 if mapping is None:
                     hm=header_mapping(sample)
                     if hm:
                         ok,reason=assess_mapping(sample,hm)
-                        if ok:mapping=hm;reason='Kolom dikenali dari judul kolom; '+reason
+                        if ok:mapping=hm;reason='Kolom dikenali dari judul kolom; '+reason;method='Judul kolom'
                 if not ok:
                     mapping=mapping or STANDARD
                     ok,reason=assess_mapping(sample,mapping)
+                    if ok and not method:method='Posisi standar'
                 if not ok and (master_id,sheet) not in overrides:
                     detected,detected_reason=try_detect_mapping(sample)
                     if detected:
-                        mapping=detected;ok=True;reason=detected_reason
+                        mapping=detected;ok=True;reason=detected_reason;method='Tebakan geser kolom'
                 if not ok:
-                    skipped.append({'sheet':sheet,'reason':reason});maprows.append((sheet,mapping,'SKIPPED',reason));continue
+                    skipped.append({'sheet':sheet,'reason':reason});maprows.append((sheet,mapping,'SKIPPED',reason))
+                    reports.append({'position':position,'sheet':sheet,'status':'DILEWATI','method':'-','reason':reason,'products':0,'ok_products':0,'issue_products':0,'components':0,
+                                    'warning':f'Sheet hijau TIDAK diproses: {reason}'})
+                    continue
+                report={'position':position,'sheet':sheet,'status':'DIPROSES','method':method,'reason':reason,'components':0,'no_sku':0,'uncalculated':0,'tab_color':getattr(iterator,'tab_color',None)};reports.append(report)
                 maprows.append((sheet,mapping,'VALIDATED',reason))
                 if isinstance(iterator,SheetRows):iterator.want=set(mapping.values())
                 for rn,r in __import__('itertools').chain(sample,it):
                     if rn<5:continue
                     sku=str(r.get(mapping['sku'],'') or '').strip()
-                    if not sku or sku.upper() in ('SKU','NAMA SKU'):continue
+                    if sku.upper() in ('SKU','NAMA SKU'):continue
+                    no_sku=False
+                    if not sku:
+                        # Baris tanpa SKU tapi berisi nilai (HPP/harga/margin bukan 0, atau error rumus) = produk yang belum punya SKU.
+                        if not any(not _blank(r.get(mapping[k])) and (num(r.get(mapping[k])) is None or num(r.get(mapping[k]))!=0) for k in MONEY_KEYS):continue
+                        no_sku=True;sku=f'(TANPA SKU) {sheet} baris {rn}';report['no_sku']+=1
                     if all(_blank(r.get(mapping[k])) for k in MONEY_KEYS):
-                        component_rows+=1;continue   # komponen isi set / baris keterangan: bukan produk yang dijual
+                        component_rows+=1;report['components']+=1   # komponen isi set / baris keterangan: bukan produk yang dijual
+                        components.append((sheet,rn,sku,str(r.get(mapping['name'],'') or '').strip()));continue
                     source+=1
+                    report['uncalculated']+=sum(r.get(mapping[k])==UNCALCULATED for k in MONEY_KEYS)
                     for market,keys in MARKETS.items():
                         p,f,rate,margin=keys
                         rateval=num(r.get(mapping[rate]))
                         rec={'master_id':master_id,'sheet':sheet,'source_row':rn,'marketplace':market,'sku':sku,'name':str(r.get(mapping['name'],'') or '').strip(),'hpp':num(r.get(mapping['hpp'])),'price':num(r.get(mapping[p])),'old_fee':num(r.get(mapping[f])),'old_pct':rateval*100 if rateval is not None else None,'old_margin':num(r.get(mapping[margin]))}
-                        rec['validation']=validate(rec);parsed.append(rec)
+                        rec['validation']=validate(dict(rec,sku='') if no_sku else rec)
+                        rec['detail']=cell_detail(r,mapping,market,rn,rec) if rec['validation']!='OK' else None
+                        if no_sku:rec['detail']=f"{mapping['sku']}{rn} SKU kosong"+('; '+rec['detail'] if rec['detail'] and rec['detail']!='SKU kosong' else '')
+                        parsed.append(rec)
                         if rec['validation']!='OK':issues+=1
             if not countsheet:
-                results.append({'file':filename,'status':'NO_GREEN_SHEETS','sheets':0});continue
+                results.append({'file':filename,'status':'NO_GREEN_SHEETS','sheets':0,'report':reports});continue
             # Duplicate SKU inside same master and marketplace, including cross-sheet, blocks export.
             counts=collections.Counter((r['marketplace'],r['sku']) for r in parsed)
+            where=collections.defaultdict(list)
+            for r in parsed:
+                if counts[(r['marketplace'],r['sku'])]>1:where[(r['marketplace'],r['sku'])].append(f"{r['sheet']} baris {r['source_row']}")
             for r in parsed:
                 if counts[(r['marketplace'],r['sku'])]>1:
                     if r['validation']=='OK':issues+=1
                     r['validation']='SKU_DUPLIKAT_DI_MASTER'
+                    others=[w for w in where[(r['marketplace'],r['sku'])] if w!=f"{r['sheet']} baris {r['source_row']}"]
+                    r['detail']='SKU yang sama juga ada di: '+', '.join(others)
+            # Ringkasan per sheet: produk = baris sumber; bermasalah bila salah satu marketplace tidak OK.
+            prod=collections.defaultdict(lambda:True)
+            for r in parsed:prod[(r['sheet'],r['source_row'])]&=(r['validation']=='OK')
+            for rep_ in reports:
+                if rep_['status']!='DIPROSES':continue
+                rows_=[v for (sh,_),v in prod.items() if sh==rep_['sheet']]
+                rep_['products']=len(rows_);rep_['ok_products']=sum(rows_);rep_['issue_products']=len(rows_)-sum(rows_)
+                warn=[]
+                if rep_['method']=='Tebakan geser kolom':warn.append('Kolom ditebak dari pola geser, bukan dari judul kolom. Cek beberapa SKU di tab Detail.')
+                if rep_.get('no_sku'):warn.append(f"{rep_['no_sku']} produk punya harga/HPP tetapi SKU kosong (lihat tab Validasi).")
+                if rep_.get('uncalculated'):warn.append(f"{rep_['uncalculated']} sel berisi rumus yang belum dihitung. Buka file di Excel, simpan ulang, lalu upload lagi.")
+                if rep_.get('tab_color') and rep_['tab_color']!='92D050':rep_['reason']=f"Tab hijau #{rep_['tab_color']}; "+rep_['reason']
+                if rep_['products']==0:warn.append('Tidak ada produk yang terbaca.')
+                elif rep_['products']>=5 and rep_['issue_products']/rep_['products']>=0.2:warn.append(f"{rep_['issue_products']} dari {rep_['products']} produk berstatus validasi data.")
+                rep_['warning']=' '.join(warn)
             try:
                 con.begin()
                 rid=con.insert_id('INSERT INTO runs(master_id,source_name,file_hash,sync_time,sheet_count,source_rows,records,issues) VALUES (?,?,?,?,?,?,?,?)',(master_id,filename,filehash,now,countsheet,source,len(parsed),issues),'run_id')
-                con.bulk_insert('items',ITEM_COLS,[(rid,r['master_id'],r['sheet'],r['source_row'],r['marketplace'],r['sku'],r['name'],r['hpp'],r['price'],r['old_fee'],r['old_pct'],r['old_margin'],r['validation']) for r in parsed])
+                con.bulk_insert('items',ITEM_COLS,[(rid,r['master_id'],r['sheet'],r['source_row'],r['marketplace'],r['sku'],r['name'],r['hpp'],r['price'],r['old_fee'],r['old_pct'],r['old_margin'],r['validation'],r.get('detail')) for r in parsed])
+                con.bulk_insert('sheet_reports',REPORT_COLS,[(rid,master_id,x['position'],x['sheet'],x['status'],x['method'],x['reason'],x['products'],x['ok_products'],x['issue_products'],x['components'],x['warning'] or None,x.get('no_sku',0)) for x in reports])
+                con.bulk_insert('component_rows',COMPONENT_COLS,[(rid,master_id,*c) for c in components])
                 con.execute('INSERT INTO masters(master_id,source_name,last_hash,last_run,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(master_id) DO UPDATE SET source_name=excluded.source_name,last_hash=excluded.last_hash,last_run=excluded.last_run,updated_at=excluded.updated_at',(master_id,filename,filehash,rid,now))
                 con.executemany('INSERT INTO sheet_maps VALUES(?,?,?,?,?,?) ON CONFLICT(master_id,sheet) DO UPDATE SET map_json=excluded.map_json,status=excluded.status,reason=excluded.reason,updated_at=excluded.updated_at',[(master_id,sheet,json.dumps(mapping),status,reason,now) for sheet,mapping,status,reason in maprows])
                 if old:
@@ -508,7 +660,7 @@ def sync_many(paths, db_path, overrides=None):
                 con.commit()
             except Exception:
                 con.rollback();raise
-            results.append({'file':filename,'status':'IMPORTED','run_id':rid,'green_sheets':countsheet,'validated_sheets':sum(x[2]=='VALIDATED' for x in maprows),'source_rows':source,'records':len(parsed),'issues':issues,'component_rows':component_rows,'skipped':skipped})
+            results.append({'file':filename,'status':'IMPORTED','run_id':rid,'green_sheets':countsheet,'validated_sheets':sum(x[2]=='VALIDATED' for x in maprows),'source_rows':source,'records':len(parsed),'issues':issues,'component_rows':component_rows,'skipped':skipped,'report':reports})
     finally:con.close()
     return results
 
@@ -517,7 +669,7 @@ def sync_many(paths, db_path, overrides=None):
 # Penghapusan data tersimpan. Setiap fungsi berjalan dalam satu transaksi:
 # berhasil semua atau tidak sama sekali.
 # ---------------------------------------------------------------------------
-_MASTER_TABLES=('items','changes','runs','sheet_maps','custom_maps','masters')
+_MASTER_TABLES=('items','changes','sheet_reports','component_rows','runs','sheet_maps','custom_maps','masters')
 
 def delete_run(db_path, run_id):
     """Hapus satu upload (snapshot). Riwayat perubahan di sekitarnya dihitung ulang:
@@ -533,6 +685,8 @@ def delete_run(db_path, run_id):
         con.begin()
         try:
             con.execute('DELETE FROM items WHERE run_id=?',(rid,))
+            con.execute('DELETE FROM sheet_reports WHERE run_id=?',(rid,))
+            con.execute('DELETE FROM component_rows WHERE run_id=?',(rid,))
             con.execute('DELETE FROM changes WHERE run_id=?',(rid,))
             con.execute('DELETE FROM runs WHERE run_id=?',(rid,))
             if nxt:

@@ -158,7 +158,7 @@ GUIDE={
 'BIAYA KOMISI USULAN (RP)':'Harga jual dikali persentase baru (asumsi basis = harga jual).',
 'SISA MARGIN USULAN (RP)':'Margin sebelum affiliate dikurangi biaya komisi baru.', 'SELISIH MARGIN - KOMISI (RP)':'Sisa margin dikurangi biaya komisi baru.',
 'PERUBAHAN KOMISI (POIN %)':'Selisih tarif usulan dengan tarif awal, dalam poin persentase.','RASIO MARGIN / KOMISI':'Rasio sisa margin terhadap biaya affiliate usulan; untuk standar minimal 1.','STATUS':'Naik/turun/tetap/nonaktif/validasi/peluang khusus sesuai perhitungan.', 'VALIDASI':'OK berarti data lolos pemeriksaan dasar, bukan verifikasi batas resmi marketplace.',
-'ALASAN':'Pertimbangan sistem untuk tindakan terhadap SKU.'}
+'ALASAN':'Pertimbangan sistem untuk tindakan terhadap SKU.', 'SEL YANG PERLU DICEK':'Alamat sel di master yang kosong, bernilai 0, atau error sehingga baris tidak bisa dianalisis.'}
 
 def rupiah(v):
     try:
@@ -229,6 +229,40 @@ def prepare_export(df):
         ws.freeze_panes(1,5);ws.autofilter(0,0,max(len(sub),1),len(fields)-1);ws.hide_gridlines(2)
     wb.close();return file.getvalue()
 
+REPORT_LABELS={'sheet':'SHEET','status':'STATUS','method':'CARA KOLOM DIKENALI','products':'PRODUK','ok_products':'PRODUK OK','issue_products':'PERLU VALIDASI','no_sku':'PRODUK TANPA SKU','components':'KOMPONEN DILEWATI','warning':'PERINGATAN','reason':'KETERANGAN'}
+
+def report_view(rep):
+    if rep is None or rep.empty:return pd.DataFrame(columns=list(REPORT_LABELS.values()))
+    rep=rep.copy()
+    for c in ('products','ok_products','issue_products','no_sku','components'):
+        if c in rep.columns:rep[c]=pd.to_numeric(rep[c],errors='coerce').fillna(0).astype(int)
+    for c in ('sheet','status','method','warning','reason'):
+        if c in rep.columns:rep[c]=rep[c].fillna('').astype(str)
+    cols=[c for c in REPORT_LABELS if c in rep.columns]
+    return rep[cols].rename(columns=REPORT_LABELS)
+
+def show_report(file,rep):
+    """Peringatan pembacaan langsung terlihat; rincian per sheet di expander."""
+    if rep is None or rep.empty:return
+    warn=rep[rep.warning.fillna('')!='']
+    hard=warn[warn.status!='TIDAK HIJAU']
+    for w in hard.itertuples():st.warning(f"{file} · {w.sheet}: {w.warning}")
+    soft=warn[warn.status=='TIDAK HIJAU']
+    if len(soft):st.info(f"{file}: {len(soft)} sheet tidak hijau berisi data produk dan tidak diproses ({', '.join(soft.sheet.astype(str).tolist()[:8])}{'…' if len(soft)>8 else ''}).")
+    with st.expander(f'Laporan pembacaan {file}',expanded=False):
+        st.dataframe(report_view(rep),hide_index=True,width='stretch')
+
+def report_workbook(rep,problems,components):
+    """Excel laporan pembacaan: ringkasan per sheet, produk validasi data (dengan alamat sel), komponen yang dilewati."""
+    file=BytesIO()
+    with pd.ExcelWriter(file,engine='xlsxwriter') as w:
+        for name,df,widths in (('RINGKASAN SHEET',rep,{0:26,1:20,2:20,3:22,7:90}),('PRODUK VALIDASI DATA',problems,{0:24,1:20,4:16,5:34,6:40,7:110}),('KOMPONEN DILEWATI',components,{0:24,1:20,3:16,4:40})):
+            df.to_excel(w,sheet_name=name,index=False)
+            ws=w.sheets[name];ws.freeze_panes(1,0)
+            for i in range(len(df.columns)):ws.set_column(i,i,widths.get(i,13))
+            if len(df):ws.autofilter(0,0,len(df),len(df.columns)-1)
+    return file.getvalue()
+
 def csv_bytes(df):
     return df.to_csv(index=False).encode('utf-8-sig')
 
@@ -265,7 +299,7 @@ def analyze_all(db,ids,mode,min_profit,cap,target,step,max_raise):
                      'HARGA JUAL (RP)':r['price'],'HPP (RP)':r['hpp'],'KOMISI AWAL (%)':r['old_pct'],'BIAYA AFF AWAL (RP)':r['old_fee'],'MARGIN MASTER (RP)':r['old_margin'],
                      'MARGIN SEBELUM AFF (RP)':result['margin_before'],'BATAS KOMISI (%)':result['hard_cap'],'KOMISI USULAN (%)':result['proposed_pct'],
                      'PERUBAHAN KOMISI (POIN %)':(result['proposed_pct']-r['old_pct'] if result['proposed_pct'] is not None and r['old_pct'] is not None else None),'BIAYA KOMISI USULAN (RP)':result['proposed_fee'],'SISA MARGIN USULAN (RP)':result['margin_new'],'SELISIH MARGIN - KOMISI (RP)':result['balance'],'PORSI AFFILIATE DARI MARGIN (%)':(result['affiliate_share']*100 if result['affiliate_share'] is not None else None),
-                     'RASIO MARGIN / KOMISI':(result['margin_new']/result['proposed_fee'] if result['proposed_fee'] and result['margin_new'] is not None else None),'STATUS':result['status'],'VALIDASI':r['validation'],'ALASAN':result['reason']})
+                     'RASIO MARGIN / KOMISI':(result['margin_new']/result['proposed_fee'] if result['proposed_fee'] and result['margin_new'] is not None else None),'STATUS':result['status'],'VALIDASI':r['validation'],'ALASAN':result['reason'],'SEL YANG PERLU DICEK':r.get('detail') or ''})
     return pd.DataFrame(rows)
 
 try:db_connect(DB).close()
@@ -302,9 +336,11 @@ with st.sidebar:
                 for r in results:
                     if r['status']=='IMPORTED':
                         st.success(f"{r['file']}: {r['validated_sheets']}/{r['green_sheets']} sheet terverifikasi; {r['records']} baris marketplace; {r['issues']} catatan validasi"+(f"; {r['component_rows']} baris komponen/keterangan tanpa harga dilewati" if r.get('component_rows') else ''))
-                        for s in r['skipped'][:15]:st.warning(f"{r['file']} · {s['sheet']}: {s['reason']}")
+                        show_report(r['file'],pd.DataFrame(r.get('report',[])))
                     elif r['status']=='UNCHANGED':st.info(f"{r['file']}: file sama dengan snapshot terakhir; tidak diimpor ulang.")
-                    else:st.warning(f"{r['file']}: {r['status']}")
+                    else:
+                        st.warning(f"{r['file']}: tidak ada sheet bertab hijau, tidak ada yang diproses." if r['status']=='NO_GREEN_SHEETS' else f"{r['file']}: {r['status']}")
+                        if r.get('report'):show_report(r['file'],pd.DataFrame(r['report']))
             except Exception:
                 st.error('Impor gagal. Periksa file XLSX dan pengaturan workbook. Data sebelumnya tetap tersedia.')
     st.divider()
@@ -332,6 +368,10 @@ chosen=masters[masters.source_name.isin(selected)]
 if chosen.empty:st.warning('Pilih minimal satu master.');con.close();st.stop()
 ids=chosen.last_run.astype(int).tolist()
 mapping=con.query_df('SELECT sm.master_id, m.source_name, sm.sheet, sm.status, sm.reason, sm.map_json FROM sheet_maps sm JOIN masters m ON m.master_id=sm.master_id')
+_q=','.join('?' for _ in ids)
+reports=con.query_df(f'SELECT r.*, m.source_name AS master_name FROM sheet_reports r JOIN masters m ON m.master_id=r.master_id WHERE r.run_id IN ({_q}) ORDER BY m.source_name, r.position',list(ids))
+components=con.query_df(f'SELECT m.source_name AS master_name, c.sheet, c.source_row, c.sku, c.name FROM component_rows c JOIN masters m ON m.master_id=c.master_id WHERE c.run_id IN ({_q}) ORDER BY m.source_name, c.sheet, c.source_row',list(ids))
+no_report=sorted(set(chosen.source_name)-set(reports.master_name)) if 'master_name' in reports else sorted(chosen.source_name)
 con.close()
 with st.spinner('Menghitung rekomendasi...'):
     full=analyze_all(DB,tuple(sorted(ids)),mode,float(min_profit),float(cap),float(target),step,max_raise)
@@ -357,6 +397,14 @@ if dups.any():
     output.loc[dups,'ALASAN']=output.loc[dups,'ALASAN']+' SKU ini muncul beberapa kali pada master/sheet terpilih; kandidat ditahan dari ekspor.'
 
 render_deck(len(chosen),output)
+_hard=reports[(reports.warning.fillna('')!='') & (reports.status!='TIDAK HIJAU')] if not reports.empty else reports
+_soft=reports[(reports.warning.fillna('')!='') & (reports.status=='TIDAK HIJAU')] if not reports.empty else reports
+if len(_hard) or len(_soft) or no_report:
+    _msg=[]
+    if len(_hard):_msg.append(f'{len(_hard)} peringatan pembacaan sheet')
+    if len(_soft):_msg.append(f'{len(_soft)} sheet tidak hijau berisi data produk')
+    if no_report:_msg.append(f'{len(no_report)} master belum punya laporan pembacaan (upload ulang)')
+    st.warning('Periksa laporan pembacaan master: '+'; '.join(_msg)+'. Lihat tab Mapping & histori.')
 
 tabs=st.tabs(['Analisis komisi','Kandidat ekspor','Validasi data','Perubahan master','Detail SKU & panduan','Mapping & histori'])
 with tabs[0]:
@@ -382,7 +430,7 @@ with tabs[2]:
     problems=output[(output.VALIDASI!='OK') | (output['DUPLIKAT LINTAS MASTER'])].copy()
     st.metric('Baris bermasalah / ambigu dalam pilihan ini',len(problems))
     if not problems.empty:
-        paged_table(problems[['MASTER','SHEET','BARIS','MARKETPLACE','SKU','VALIDASI','DUPLIKAT LINTAS MASTER','ALASAN']],'validasi',hide_index=True,width='stretch')
+        paged_table(problems[['MASTER','SHEET','BARIS','MARKETPLACE','SKU','SEL YANG PERLU DICEK','VALIDASI','NAMA PRODUK','DUPLIKAT LINTAS MASTER']],'validasi',hide_index=True,width='stretch')
         st.download_button('Download validasi (CSV)',partial(csv_bytes,problems.copy()),'INPERTEK_VALIDASI_V52.csv','text/csv')
     else:st.success('Tidak ada masalah pada data yang sedang dipilih.')
 with tabs[3]:
@@ -457,6 +505,17 @@ with tabs[4]:
     st.caption('Setiap produk disesuaikan ke batas komisinya (kelipatan 1%, dibulatkan ke bawah): naik bila di bawah, turun bila di atas, tetap bila sudah pas, nonaktif bila 1% pun tidak muat.')
     st.caption('Tarif komisi rekomendasi selalu kelipatan 1%. Basis komisi diasumsikan harga jual dan wajib diperiksa terhadap ketentuan marketplace aktual.')
 with tabs[5]:
+    st.subheader('Laporan pembacaan master')
+    st.caption('Cek di sini setiap kali upload: sheet yang dilewati, cara kolom dikenali, jumlah produk, dan baris komponen yang tidak dihitung sebagai produk.')
+    if no_report:st.info('Belum ada laporan untuk: '+', '.join(no_report)+'. Upload ulang master tersebut untuk membuat laporannya.')
+    if not reports.empty:
+        rv=report_view(reports);rv.insert(0,'MASTER',reports.master_name.values)
+        st.dataframe(rv,hide_index=True,width='stretch')
+        prob=output[(output.VALIDASI!='OK')][['MASTER','SHEET','BARIS','MARKETPLACE','SKU','NAMA PRODUK','VALIDASI','SEL YANG PERLU DICEK']]
+        comp=components.rename(columns={'master_name':'MASTER','sheet':'SHEET','source_row':'BARIS','sku':'SKU','name':'NAMA'})
+        st.caption(f'{len(comp):,} baris komponen/keterangan (tanpa HPP, harga, komisi, dan margin) tidak dihitung sebagai produk. Daftarnya ada di file laporan.'.replace(',','.'))
+        st.download_button('Download laporan pembacaan (Excel)',partial(report_workbook,rv.copy(),prob.copy(),comp.copy()),'INPERTEK_LAPORAN_PEMBACAAN.xlsx',
+                           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',on_click='ignore')
     st.subheader('Mapping per master dan sheet')
     mapp=mapping[mapping.source_name.isin(selected)]
     st.dataframe(mapp[['source_name','sheet','status','reason','map_json']],hide_index=True,width='stretch')

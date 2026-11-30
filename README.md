@@ -27,6 +27,19 @@
 - **Baris komponen/keterangan** (SKU terisi tetapi HPP, harga, komisi, dan margin semuanya kosong, misalnya isi paket di sheet ARBOR SET) dilewati: bukan produk yang dijual, jadi tidak ikut cek duplikat. Sel berisi error rumus (mis. `#N/A`) tetap dicatat di validasi.
 - `PARSER_VERSION` di `engine.py` ikut masuk sidik file, jadi saat cara baca diperbarui, file yang sama diproses ulang.
 
+## Laporan pembacaan (berlaku untuk semua master)
+Setiap upload menghasilkan laporan per sheet yang disimpan bersama snapshot:
+- **Status sheet:** DIPROSES, DILEWATI (sheet hijau yang gagal dikenali, dengan alasan), atau TIDAK HIJAU (tab tidak hijau tetapi berisi judul SKU dan HARGA JUAL (INC)).
+- **Cara kolom dikenali:** Judul kolom, Posisi standar, Tebakan geser kolom (diberi peringatan), atau Mapping manual.
+- **Jumlah:** produk, produk OK, produk perlu validasi, baris komponen/keterangan yang dilewati.
+- **Peringatan otomatis:** sheet hijau dilewati, kolom ditebak, tidak ada produk terbaca, atau ≥20% produk perlu validasi.
+- **Alamat sel bermasalah** untuk setiap produk VALIDASI DATA (mis. `CC38 Harga jual Tokopedia kosong`, `EM137 Harga jual Shopee = #N/A`, atau lokasi SKU dobel).
+- Ditampilkan setelah upload, di peringatan bawah ringkasan, dan di tab **Mapping & histori**, termasuk file Excel laporan (ringkasan sheet, produk validasi data, komponen dilewati).
+- **Tidak ada baris yang hilang diam-diam:** produk yang punya HPP/harga/margin tetapi SKU kosong dicatat sebagai `(TANPA SKU) <sheet> baris <n>` dengan status SKU kosong; baris pemisah yang hanya berisi 0 diabaikan; sel berisi rumus tanpa hasil tersimpan ditandai "rumus belum dihitung".
+- **Tab hijau dikenali dari rona warnanya** (kode warna, warna tema + tint, palet lama), bukan hanya 92D050. Warna selain 92D050 dicatat di keterangan laporan.
+- Audit cakupan untuk pengembang: `python cek_cakupan.py MASTER.xlsx` membaca ulang Excel secara independen dan memastikan setiap baris berisi data di setiap sheet hijau tercatat.
+- Database lama ter-upgrade otomatis (tabel `sheet_reports`, `component_rows`, kolom `items.detail`). Master lama perlu di-upload ulang untuk mendapatkan laporan.
+
 ## Performa
 - Analisis komisi di-cache: hanya dihitung ulang saat data master atau pengaturan kebijakan berubah. Klik tab/filter tidak menghitung ulang semuanya.
 - File Excel/CSV dibuat **saat tombol download diklik**, tidak di setiap klik lain.
