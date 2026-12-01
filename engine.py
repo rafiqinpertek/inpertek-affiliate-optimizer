@@ -164,6 +164,7 @@ def _cell_regex(cols):
     return re.compile(rb'<(?:\w+:)?c\b([^>]*?)\br=(["\'])('+alt+rb')(\d+)\2([^>]*?)(?:/>|>(.*?)</(?:\w+:)?c>)',re.S)
 
 _T_ATTR=re.compile(rb'\bt=(["\'])(.*?)\1')
+_S_ATTR=re.compile(rb'\bs=(["\'])(\d+)\1')
 
 class SheetRows:
     """Iterator baris sebuah sheet. Atribut `want` (set huruf kolom) dapat diisi setelah mapping
@@ -171,6 +172,7 @@ class SheetRows:
     (jalur cepat). Sel berbentuk tidak biasa dibaca ulang dengan parser XML lengkap agar hasil identik."""
     def __init__(self,z,fn,shared):
         self.z=z;self.fn=fn;self.shared=shared;self.want=None;self._gen=None;self.last_row=0
+        self.style_cols=set();self.row_styles={};self.xf_fonts=[]
     def __iter__(self):
         if self._gen is None:self._gen=self._rows()
         return self._gen
@@ -187,6 +189,7 @@ class SheetRows:
                     if co:
                         value=cell_value(cell,shared)
                         if value is not None:vals[co]=value
+                        if cell.get('s'):self.row_styles.setdefault(rownum,{})[co]=int(cell.get('s'))
                 el.clear(keep_tail=True)
                 while el.getprevious() is not None:del el.getparent()[0]
                 self.last_row=rownum
@@ -220,6 +223,11 @@ class SheetRows:
                         cur=rownum;vals={}
                     attrs=m.group(1)+m.group(5);inner=m.group(6)
                     t=_T_ATTR.search(attrs);t=t.group(2) if t else None
+                    if self.style_cols:
+                        colname=m.group(3).decode()
+                        if colname in self.style_cols:
+                            sa=_S_ATTR.search(attrs)
+                            if sa:self.row_styles.setdefault(rownum,{})[colname]=int(sa.group(2))
                     if inner is None:value=None
                     else:
                         sv=_V_SIMPLE.match(inner)
@@ -268,6 +276,33 @@ def _apply_tint(hexrgb,tint):
     r,g,b=colorsys.hls_to_rgb(h,max(0,min(1,l)),s)
     return ''.join(f'{round(x*255):02X}' for x in (r,g,b))
 
+def _xf_fonts(z,theme):
+    """Untuk tiap gaya sel (cellXfs): (tebal?, warna huruf RRGGBB atau None)."""
+    if 'xl/styles.xml' not in z.namelist():return []
+    try:st=ET.fromstring(z.read('xl/styles.xml'))
+    except ET.ParseError:return []
+    fonts=[]
+    fe=st.find(M+'fonts')
+    for f in (fe if fe is not None else []):
+        b=f.find(M+'b');bold=b is not None and b.get('val','1') not in ('0','false')
+        c=f.find(M+'color');col=None
+        if c is not None:
+            attrs=' '.join(f'{k}="{v}"' for k,v in c.attrib.items()).encode()
+            col=tab_color_hex(attrs,theme)
+        fonts.append((bold,col))
+    xe=st.find(M+'cellXfs');out=[]
+    for x in (xe if xe is not None else []):
+        fid=int(x.get('fontId',0))
+        out.append(fonts[fid] if fid<len(fonts) else (False,None))
+    return out
+
+def is_red(hexrgb):
+    if not hexrgb:return False
+    import colorsys
+    r,g,b=(int(hexrgb[i:i+2],16)/255 for i in (0,2,4))
+    h,s,v=colorsys.rgb_to_hsv(r,g,b)
+    return (h*360<=20 or h*360>=340) and s>=0.5 and v>=0.4
+
 def tab_color_hex(attrs,theme):
     """Atribut <tabColor> (rgb / theme / indexed, opsional tint) -> RRGGBB."""
     a=dict((k.decode(),v.decode()) for k,v in re.findall(rb'(\w+)="([^"]*)"',attrs))
@@ -306,6 +341,7 @@ def read_workbook(path):
         rel=ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))
         relmap={e.get('Id'):e.get('Target') for e in rel}
         theme=_theme_colors(z,[e.get('Target') for e in rel if (e.get('Type') or '').endswith('/theme')])
+        xf_fonts=_xf_fonts(z,theme)
         for sh in wb.find(M+'sheets'):
             sheet=sh.get('name');target=relmap.get(sh.get('{'+REL+'}id'),'')
             fn=target.lstrip('/') if target.startswith('/') else posixpath.normpath(posixpath.join('xl',target))
@@ -320,11 +356,11 @@ def read_workbook(path):
             head=re.split(rb'<(?:\w+:)?sheetData\b',prefix,maxsplit=1)[0]
             tc=re.search(rb'<(?:\w+:)?tabColor\b([^>]*)',head)
             color=tab_color_hex(tc.group(1),theme) if tc else None
-            rows=SheetRows(z,fn,shared);rows.tab_color=color
+            rows=SheetRows(z,fn,shared);rows.tab_color=color;rows.xf_fonts=xf_fonts
             yield sheet,is_green(color),rows
 
 # Naikkan versi ini bila cara membaca/memetakan Excel berubah, agar file yang sama diproses ulang.
-PARSER_VERSION='5.3-paket-bundling'
+PARSER_VERSION='5.3-paket-dobel'
 
 def file_sha256(path):
     h=hashlib.sha256(PARSER_VERSION.encode()+b'|')
@@ -540,15 +576,30 @@ def looks_like_product_sheet(head_rows):
     return 'SKU' in labels and 'HARGA JUAL (INC)' in labels
 
 BUNDLE_SHEET=re.compile(r'PAKET|BUNDL',re.I)
+DO_NOT_UPLOAD=re.compile(r'JANGAN',re.I)   # penanda manual "JANGAN DI UP": tidak pernah dipilih otomatis
 MAX_BUNDLE_BLOCK=12   # paket + isinya; blok lebih panjang dianggap daftar produk biasa
 
-def _bundle_roles(rows,mapping,stats):
+def _red_text(rows_obj,rn,mapping):
+    """True bila sel SKU atau nama pada baris ini berhuruf merah."""
+    if rows_obj is None or not rows_obj.xf_fonts:return False
+    st=rows_obj.row_styles.get(rn,{})
+    for col in (mapping['sku'],mapping['name']):
+        xf=st.get(col)
+        if xf is not None and xf<len(rows_obj.xf_fonts) and is_red(rows_obj.xf_fonts[xf][1]):return True
+    return False
+
+def _bundle_roles(rows,mapping,stats,rows_obj=None):
     """Beri peran tiap baris di sheet paket: baris pertama blok = 'product', sisanya = 'component'.
     Blok = baris berisi SKU/nama yang berurutan tanpa baris kosong. Blok terlalu panjang -> semua 'product'."""
     block=[];last=-10
     def flush():
         if not block:return
         if len(block)<=MAX_BUNDLE_BLOCK:
+            if _red_text(rows_obj,block[0][0],mapping):
+                # Paket bertanda merah (judul blok berhuruf merah) tidak dipakai, beserta isinya.
+                yield block[0][0],block[0][1],'red_bundle'
+                for rn,r in block[1:]:yield rn,r,'red_component'
+                return
             yield block[0][0],block[0][1],'product'
             for rn,r in block[1:]:yield rn,r,'component'
         else:
@@ -579,7 +630,7 @@ def sync_many(paths, db_path, overrides=None):
                 results.append({'file':filename,'status':'UNCHANGED','run_id':old['last_run']});continue
             now=datetime.now(timezone.utc).isoformat()
             parsed=[];maprows=[];skipped=[];countsheet=0;source=0;issues=0;component_rows=0
-            reports=[];components=[];raw_rows={}
+            reports=[];components=[];raw_rows={};bundle_seen={}
             for position,(sheet,green,iterator) in enumerate(read_workbook(path)):
                 if not green:
                     head=[]
@@ -620,17 +671,27 @@ def sync_many(paths, db_path, overrides=None):
                 if isinstance(iterator,SheetRows):iterator.want=set(mapping.values())
                 # Mode paket bundling: sheet bernama PAKET/BUNDLING berisi blok yang dipisah baris kosong.
                 # Baris pertama tiap blok = produk paket; baris di bawahnya = isi paket (bukan produk yang dijual terpisah).
-                bundle_mode=bool(BUNDLE_SHEET.search(sheet));report['long_blocks']=0;bstats=report
+                bundle_mode=bool(BUNDLE_SHEET.search(sheet));report['long_blocks']=0;report['red_bundles']=0;report['dup_bundles']=0;bstats=report
+                if bundle_mode and isinstance(iterator,SheetRows):iterator.style_cols={mapping['sku'],mapping['name']}
                 if bundle_mode:report['method']+=' + mode paket';report['reason']='Mode paket bundling: baris pertama tiap blok = produk paket, baris di bawahnya = isi paket. '+report['reason']
                 rows_iter=__import__('itertools').chain(sample,it)
-                rows_iter=_bundle_roles(rows_iter,mapping,bstats) if bundle_mode else ((rn,r,'product') for rn,r in rows_iter)
+                rows_iter=_bundle_roles(rows_iter,mapping,bstats,iterator if isinstance(iterator,SheetRows) else None) if bundle_mode else ((rn,r,'product') for rn,r in rows_iter)
                 for rn,r,role in rows_iter:
                     if rn<5:continue
-                    if role=='component':
-                        component_rows+=1;report['components']+=1
-                        components.append((sheet,rn,str(r.get(mapping['sku'],'') or '').strip(),'[isi paket] '+str(r.get(mapping['name'],'') or '').strip()));continue
+                    if role in ('component','red_bundle','red_component'):
+                        label={'component':'[isi paket] ','red_bundle':'[PAKET MERAH - tidak dipakai] ','red_component':'[isi paket merah] '}[role]
+                        if role=='red_bundle':report['red_bundles']+=1
+                        else:component_rows+=1;report['components']+=1
+                        components.append((sheet,rn,str(r.get(mapping['sku'],'') or '').strip(),label+str(r.get(mapping['name'],'') or '').strip()));continue
                     sku=str(r.get(mapping['sku'],'') or '').strip()
                     if sku.upper() in ('SKU','NAMA SKU'):continue
+                    if bundle_mode and sku and not DO_NOT_UPLOAD.search(sku):
+                        # Khusus sheet paket: SKU paket yang muncul lagi -> pakai baris paling awal saja.
+                        first=bundle_seen.get(sku.upper())
+                        if first:
+                            report['dup_bundles']+=1
+                            components.append((sheet,rn,sku,f'[PAKET DOBEL - dipakai {first[0]} baris {first[1]}] '+str(r.get(mapping['name'],'') or '').strip()));continue
+                        bundle_seen[sku.upper()]=(sheet,rn)
                     no_sku=False
                     if not sku:
                         # Baris tanpa SKU tapi berisi nilai (HPP/harga/margin bukan 0, atau error rumus) = produk yang belum punya SKU.
@@ -673,6 +734,8 @@ def sync_many(paths, db_path, overrides=None):
                 warn=[]
                 if rep_['method']=='Tebakan geser kolom':warn.append('Kolom ditebak dari pola geser, bukan dari judul kolom. Cek beberapa SKU di tab Detail.')
                 if rep_.get('no_sku'):warn.append(f"{rep_['no_sku']} produk punya harga/HPP tetapi SKU kosong (lihat tab Validasi).")
+                if rep_.get('dup_bundles'):rep_['reason']=f"{rep_['dup_bundles']} paket dengan SKU yang sudah muncul sebelumnya tidak dipakai (dipakai baris paling awal). "+rep_['reason']
+                if rep_.get('red_bundles'):rep_['reason']=f"{rep_['red_bundles']} paket bertanda merah tidak dipakai (lihat daftar di file laporan). "+rep_['reason']
                 if rep_.get('long_blocks'):warn.append(f"{rep_['long_blocks']} blok lebih dari {MAX_BUNDLE_BLOCK} baris tanpa pemisah; dibaca sebagai produk biasa, bukan paket. Cek apakah sheet ini memang paket bundling.")
                 if rep_.get('uncalculated'):warn.append(f"{rep_['uncalculated']} sel berisi rumus yang belum dihitung. Buka file di Excel, simpan ulang, lalu upload lagi.")
                 if rep_.get('tab_color') and rep_['tab_color']!='92D050':rep_['reason']=f"Tab hijau #{rep_['tab_color']}; "+rep_['reason']
