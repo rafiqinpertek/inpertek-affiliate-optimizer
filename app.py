@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 import xlsxwriter
 from functools import partial
-from engine import db_connect, sync_many, analyze, MODES, is_postgres, storage_label, delete_run, delete_master, delete_all
+from engine import db_connect, sync_many, analyze, MODES, is_postgres, storage_label, delete_run, delete_master, delete_all, PARSER_VERSION
 
 st.set_page_config(page_title='INPERTEK | Affiliate Optimizer V5.3',page_icon='📈',layout='wide')
 
@@ -310,7 +310,7 @@ except Exception:
 if st.session_state.get('flash'):st.success(st.session_state.pop('flash'))
 
 with st.sidebar:
-    st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v5.3</div></div></div>',unsafe_allow_html=True)
+    st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v5.3</div><div class="brand-sub">Versi pembaca: '+PARSER_VERSION+'</div></div></div>',unsafe_allow_html=True)
     if PERSISTENT:st.markdown('<div class="store ok"><i></i>Riwayat tersimpan permanen</div>',unsafe_allow_html=True)
     else:st.markdown('<div class="store temp"><i></i>Riwayat sementara: hilang saat app restart</div>',unsafe_allow_html=True)
     st.divider()
