@@ -229,7 +229,7 @@ def prepare_export(df):
         ws.freeze_panes(1,5);ws.autofilter(0,0,max(len(sub),1),len(fields)-1);ws.hide_gridlines(2)
     wb.close();return file.getvalue()
 
-REPORT_LABELS={'sheet':'SHEET','status':'STATUS','method':'CARA KOLOM DIKENALI','products':'PRODUK','ok_products':'PRODUK OK','issue_products':'PERLU VALIDASI','no_sku':'PRODUK TANPA SKU','components':'KOMPONEN DILEWATI','warning':'PERINGATAN','reason':'KETERANGAN'}
+REPORT_LABELS={'sheet':'SHEET','status':'STATUS','method':'CARA KOLOM DIKENALI','products':'PRODUK','ok_products':'PRODUK OK','issue_products':'PERLU VALIDASI','no_sku':'PRODUK TANPA SKU','components':'KOMPONEN / ISI PAKET','warning':'PERINGATAN','reason':'KETERANGAN'}
 
 def report_view(rep):
     if rep is None or rep.empty:return pd.DataFrame(columns=list(REPORT_LABELS.values()))
@@ -513,7 +513,7 @@ with tabs[5]:
         st.dataframe(rv,hide_index=True,width='stretch')
         prob=output[(output.VALIDASI!='OK')][['MASTER','SHEET','BARIS','MARKETPLACE','SKU','NAMA PRODUK','VALIDASI','SEL YANG PERLU DICEK']]
         comp=components.rename(columns={'master_name':'MASTER','sheet':'SHEET','source_row':'BARIS','sku':'SKU','name':'NAMA'})
-        st.caption(f'{len(comp):,} baris komponen/keterangan (tanpa HPP, harga, komisi, dan margin) tidak dihitung sebagai produk. Daftarnya ada di file laporan.'.replace(',','.'))
+        st.caption(f'{len(comp):,} baris komponen set / isi paket tidak dihitung sebagai produk yang dijual terpisah. Daftarnya ada di file laporan.'.replace(',','.'))
         st.download_button('Download laporan pembacaan (Excel)',partial(report_workbook,rv.copy(),prob.copy(),comp.copy()),'INPERTEK_LAPORAN_PEMBACAAN.xlsx',
                            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',on_click='ignore')
     st.subheader('Mapping per master dan sheet')

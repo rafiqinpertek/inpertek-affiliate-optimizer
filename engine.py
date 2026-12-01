@@ -324,7 +324,7 @@ def read_workbook(path):
             yield sheet,is_green(color),rows
 
 # Naikkan versi ini bila cara membaca/memetakan Excel berubah, agar file yang sama diproses ulang.
-PARSER_VERSION='5.3-audit-lengkap'
+PARSER_VERSION='5.3-paket-bundling'
 
 def file_sha256(path):
     h=hashlib.sha256(PARSER_VERSION.encode()+b'|')
@@ -414,6 +414,7 @@ def assess_mapping(rows,mapping,require_nonzero=False):
             if abs(price*pct-fee)<=max(3,abs(fee)*0.002):matched+=1
         if inspected>=65:break
     if inspected<1:return False,'Tidak ada SKU pada baris data'
+    if priced==0:return False,'Sheet tidak berisi harga jual di kolom HARGA JUAL (INC), jadi tidak ada yang bisa dianalisis'
     if checks<2:return False,'Bukti hitungan komisi tidak cukup (harga × tarif = nominal)'
     ratio=matched/checks
     if ratio<0.80:return False,f'Perhitungan komisi tidak cocok ({matched}/{checks} contoh); mapping ditahan'
@@ -538,6 +539,30 @@ def looks_like_product_sheet(head_rows):
     labels={_norm_label(v) for _,vals in head_rows for v in vals.values()}
     return 'SKU' in labels and 'HARGA JUAL (INC)' in labels
 
+BUNDLE_SHEET=re.compile(r'PAKET|BUNDL',re.I)
+MAX_BUNDLE_BLOCK=12   # paket + isinya; blok lebih panjang dianggap daftar produk biasa
+
+def _bundle_roles(rows,mapping,stats):
+    """Beri peran tiap baris di sheet paket: baris pertama blok = 'product', sisanya = 'component'.
+    Blok = baris berisi SKU/nama yang berurutan tanpa baris kosong. Blok terlalu panjang -> semua 'product'."""
+    block=[];last=-10
+    def flush():
+        if not block:return
+        if len(block)<=MAX_BUNDLE_BLOCK:
+            yield block[0][0],block[0][1],'product'
+            for rn,r in block[1:]:yield rn,r,'component'
+        else:
+            stats['long_blocks']+=1
+            for rn,r in block:yield rn,r,'product'
+    for rn,r in rows:
+        if rn<5:continue
+        filled=bool(str(r.get(mapping['sku'],'') or '').strip() or str(r.get(mapping['name'],'') or '').strip())
+        if not filled:continue
+        if rn!=last+1:
+            yield from flush();block=[]
+        block.append((rn,r));last=rn
+    yield from flush()
+
 def sync_many(paths, db_path, overrides=None):
     """Independent source snapshot for each master; transaction per file. Invalid tabs skipped."""
     overrides=overrides or {};results=[]
@@ -593,8 +618,17 @@ def sync_many(paths, db_path, overrides=None):
                 report={'position':position,'sheet':sheet,'status':'DIPROSES','method':method,'reason':reason,'components':0,'no_sku':0,'uncalculated':0,'tab_color':getattr(iterator,'tab_color',None)};reports.append(report)
                 maprows.append((sheet,mapping,'VALIDATED',reason))
                 if isinstance(iterator,SheetRows):iterator.want=set(mapping.values())
-                for rn,r in __import__('itertools').chain(sample,it):
+                # Mode paket bundling: sheet bernama PAKET/BUNDLING berisi blok yang dipisah baris kosong.
+                # Baris pertama tiap blok = produk paket; baris di bawahnya = isi paket (bukan produk yang dijual terpisah).
+                bundle_mode=bool(BUNDLE_SHEET.search(sheet));report['long_blocks']=0;bstats=report
+                if bundle_mode:report['method']+=' + mode paket';report['reason']='Mode paket bundling: baris pertama tiap blok = produk paket, baris di bawahnya = isi paket. '+report['reason']
+                rows_iter=__import__('itertools').chain(sample,it)
+                rows_iter=_bundle_roles(rows_iter,mapping,bstats) if bundle_mode else ((rn,r,'product') for rn,r in rows_iter)
+                for rn,r,role in rows_iter:
                     if rn<5:continue
+                    if role=='component':
+                        component_rows+=1;report['components']+=1
+                        components.append((sheet,rn,str(r.get(mapping['sku'],'') or '').strip(),'[isi paket] '+str(r.get(mapping['name'],'') or '').strip()));continue
                     sku=str(r.get(mapping['sku'],'') or '').strip()
                     if sku.upper() in ('SKU','NAMA SKU'):continue
                     no_sku=False
@@ -639,6 +673,7 @@ def sync_many(paths, db_path, overrides=None):
                 warn=[]
                 if rep_['method']=='Tebakan geser kolom':warn.append('Kolom ditebak dari pola geser, bukan dari judul kolom. Cek beberapa SKU di tab Detail.')
                 if rep_.get('no_sku'):warn.append(f"{rep_['no_sku']} produk punya harga/HPP tetapi SKU kosong (lihat tab Validasi).")
+                if rep_.get('long_blocks'):warn.append(f"{rep_['long_blocks']} blok lebih dari {MAX_BUNDLE_BLOCK} baris tanpa pemisah; dibaca sebagai produk biasa, bukan paket. Cek apakah sheet ini memang paket bundling.")
                 if rep_.get('uncalculated'):warn.append(f"{rep_['uncalculated']} sel berisi rumus yang belum dihitung. Buka file di Excel, simpan ulang, lalu upload lagi.")
                 if rep_.get('tab_color') and rep_['tab_color']!='92D050':rep_['reason']=f"Tab hijau #{rep_['tab_color']}; "+rep_['reason']
                 if rep_['products']==0:warn.append('Tidak ada produk yang terbaca.')

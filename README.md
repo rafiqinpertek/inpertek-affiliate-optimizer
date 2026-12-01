@@ -37,6 +37,8 @@ Setiap upload menghasilkan laporan per sheet yang disimpan bersama snapshot:
 - Ditampilkan setelah upload, di peringatan bawah ringkasan, dan di tab **Mapping & histori**, termasuk file Excel laporan (ringkasan sheet, produk validasi data, komponen dilewati).
 - **Tidak ada baris yang hilang diam-diam:** produk yang punya HPP/harga/margin tetapi SKU kosong dicatat sebagai `(TANPA SKU) <sheet> baris <n>` dengan status SKU kosong; baris pemisah yang hanya berisi 0 diabaikan; sel berisi rumus tanpa hasil tersimpan ditandai "rumus belum dihitung".
 - **Tab hijau dikenali dari rona warnanya** (kode warna, warna tema + tint, palet lama), bukan hanya 92D050. Warna selain 92D050 dicatat di keterangan laporan.
+- **Mode paket bundling:** sheet yang namanya mengandung PAKET atau BUNDLING dibaca per blok (dipisah baris kosong). Baris pertama tiap blok = produk paket yang dianalisis; baris di bawahnya = isi paket (dicatat, tidak dihitung sebagai produk). Paket tanpa SKU tampil sebagai SKU kosong.
+- Sheet hijau tanpa harga jual sama sekali dilaporkan "tidak berisi harga jual" (bukan alasan teknis).
 - Audit cakupan untuk pengembang: `python cek_cakupan.py MASTER.xlsx` membaca ulang Excel secara independen dan memastikan setiap baris berisi data di setiap sheet hijau tercatat.
 - Database lama ter-upgrade otomatis (tabel `sheet_reports`, `component_rows`, kolom `items.detail`). Master lama perlu di-upload ulang untuk mendapatkan laporan.
 
