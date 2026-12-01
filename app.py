@@ -395,6 +395,14 @@ dups=output.duplicated(subset=['MARKETPLACE','SKU'],keep=False)
 output['DUPLIKAT LINTAS MASTER']=dups
 if dups.any():
     output.loc[dups,'ALASAN']=output.loc[dups,'ALASAN']+' SKU ini muncul beberapa kali pada master/sheet terpilih; kandidat ditahan dari ekspor.'
+    # Sebutkan lokasi lain SKU yang sama, supaya jelas master/sheet/baris mana yang bentrok.
+    _loc=output.loc[dups].assign(_l=lambda d:d.MASTER.astype(str)+' / '+d.SHEET.astype(str)+' baris '+d.BARIS.astype(str))
+    _groups=_loc.groupby(['MARKETPLACE','SKU'])['_l'].apply(list).to_dict()
+    def _where(row):
+        others=[x for x in _groups.get((row.MARKETPLACE,row.SKU),[]) if x!=f'{row.MASTER} / {row.SHEET} baris {row.BARIS}']
+        note='Juga ada di: '+', '.join(others[:5])+(' …' if len(others)>5 else '')
+        return (row['SEL YANG PERLU DICEK']+'; ' if row['SEL YANG PERLU DICEK'] else '')+note
+    output.loc[dups,'SEL YANG PERLU DICEK']=output.loc[dups].apply(_where,axis=1)
 
 render_deck(len(chosen),output)
 _hard=reports[(reports.warning.fillna('')!='') & (reports.status!='TIDAK HIJAU')] if not reports.empty else reports
