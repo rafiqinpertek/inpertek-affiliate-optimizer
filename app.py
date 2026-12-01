@@ -521,7 +521,7 @@ with tabs[5]:
         st.dataframe(rv,hide_index=True,width='stretch')
         prob=output[(output.VALIDASI!='OK')][['MASTER','SHEET','BARIS','MARKETPLACE','SKU','NAMA PRODUK','VALIDASI','SEL YANG PERLU DICEK']]
         comp=components.rename(columns={'master_name':'MASTER','sheet':'SHEET','source_row':'BARIS','sku':'SKU','name':'NAMA'})
-        st.caption(f'{len(comp):,} baris komponen set / isi paket tidak dihitung sebagai produk yang dijual terpisah. Daftarnya ada di file laporan.'.replace(',','.'))
+        st.caption(f'{len(comp):,} baris isi paket / paket yang tidak dipakai di sheet paket bundling. Daftarnya ada di file laporan.'.replace(',','.'))
         st.download_button('Download laporan pembacaan (Excel)',partial(report_workbook,rv.copy(),prob.copy(),comp.copy()),'INPERTEK_LAPORAN_PEMBACAAN.xlsx',
                            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',on_click='ignore')
     st.subheader('Mapping per master dan sheet')

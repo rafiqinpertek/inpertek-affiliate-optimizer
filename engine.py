@@ -320,7 +320,7 @@ def tab_color_hex(attrs,theme):
     return _apply_tint(col.upper(),tint) if tint else col.upper()
 
 def is_green(hexrgb):
-    """Tab dianggap hijau bila rona warnanya hijau (termasuk hijau muda/tua), bukan hanya kode 92D050."""
+    """Rona hijau apa pun. HANYA untuk laporan (tab hijau selain 92D050 tidak diproses, sama seperti program asli)."""
     if not hexrgb:return False
     import colorsys
     r,g,b=(int(hexrgb[i:i+2],16)/255 for i in (0,2,4))
@@ -356,11 +356,13 @@ def read_workbook(path):
             head=re.split(rb'<(?:\w+:)?sheetData\b',prefix,maxsplit=1)[0]
             tc=re.search(rb'<(?:\w+:)?tabColor\b([^>]*)',head)
             color=tab_color_hex(tc.group(1),theme) if tc else None
+            rgb=re.search(rb'\brgb="([0-9a-fA-F]+)"',tc.group(1)) if tc else None
+            green=bool(rgb and rgb.group(1).decode().upper().endswith('92D050'))   # aturan program asli
             rows=SheetRows(z,fn,shared);rows.tab_color=color;rows.xf_fonts=xf_fonts
-            yield sheet,is_green(color),rows
+            yield sheet,green,rows
 
 # Naikkan versi ini bila cara membaca/memetakan Excel berubah, agar file yang sama diproses ulang.
-PARSER_VERSION='5.3-paket-dobel'
+PARSER_VERSION='5.3-pilih-duplikat'
 
 def file_sha256(path):
     h=hashlib.sha256(PARSER_VERSION.encode()+b'|')
@@ -416,15 +418,24 @@ def header_mapping(sample):
     return mapping if set(mapping)==set(STANDARD) else None
 
 def try_detect_mapping(sample):
-    # Tebakan geser kolom hanya diterima bila dibuktikan oleh komisi NYATA (nominal > 0),
-    # karena komisi 0 cocok dengan posisi kolom mana pun.
+    # Sama seperti program asli; tambahan: tebakan yang kolom SKU-nya jelas salah (nilai berulang) dilewati.
     for delta in range(-25,26):
         if delta==0:continue
         mapping={k:column_name(column_index(v)+delta) for k,v in STANDARD.items() if column_index(v)+delta>0}
         if len(mapping)!=len(STANDARD):continue
-        ok,reason=assess_mapping(sample,mapping,require_nonzero=True)
-        if ok:return mapping,f'Geser {delta:+d} kolom; {reason}'
+        ok,reason=assess_mapping(sample,mapping)
+        if ok and sku_plausible(sample,mapping):return mapping,f'Geser {delta:+d} kolom; {reason}'
     return None,None
+
+def sku_plausible(rows,mapping):
+    """Kolom SKU wajar bila baris yang berharga punya SKU yang cukup beragam (mencegah SKU terbaca '1')."""
+    skus=[];
+    for rn,r in rows:
+        if rn<5:continue
+        sku=str(r.get(mapping['sku'],'') or '').strip()
+        if not sku or sku.upper() in ('SKU','NAMA SKU'):continue
+        if any((num(r.get(mapping[k[0]])) or 0)>0 for k in MARKETS.values()):skus.append(sku)
+    return len(skus)<5 or len(set(skus))/len(skus)>=0.5
 
 MONEY_KEYS=('hpp','tok_price','tok_fee','tok_rate','tok_margin','shp_price','shp_fee','shp_rate','shp_margin')
 
@@ -455,7 +466,6 @@ def assess_mapping(rows,mapping,require_nonzero=False):
     ratio=matched/checks
     if ratio<0.80:return False,f'Perhitungan komisi tidak cocok ({matched}/{checks} contoh); mapping ditahan'
     if sku_count/inspected<0.8:return False,'Kolom SKU tidak meyakinkan'
-    if priced>=5 and len(skus)/priced<0.5:return False,f'Kolom SKU tidak meyakinkan: hanya {len(skus)} nilai berbeda dari {priced} baris berharga'
     return True,f'Terverifikasi {matched}/{checks} perhitungan ({ratio:.0%}) pada sampel'
 
 def validate(rec):
@@ -576,8 +586,25 @@ def looks_like_product_sheet(head_rows):
     return 'SKU' in labels and 'HARGA JUAL (INC)' in labels
 
 BUNDLE_SHEET=re.compile(r'PAKET|BUNDL',re.I)
+BUNDLE_NAME=re.compile(r'PAKET|BUNDL|\bSET\b',re.I)
 DO_NOT_UPLOAD=re.compile(r'JANGAN',re.I)   # penanda manual "JANGAN DI UP": tidak pernah dipilih otomatis
 MAX_BUNDLE_BLOCK=12   # paket + isinya; blok lebih panjang dianggap daftar produk biasa
+
+def looks_like_bundle(rows,mapping):
+    """Sheet berbentuk daftar paket: blok-blok (dipisah baris kosong) yang baris pertamanya berharga dan
+    baris di bawahnya tanpa harga, atau baris pertamanya bernama PAKET/BUNDLING/SET. Minimal 3 blok, 60% cocok."""
+    def filled(r):return bool(str(r.get(mapping['sku'],'') or '').strip() or str(r.get(mapping['name'],'') or '').strip())
+    def priced(r):return any((num(r.get(mapping[k[0]])) or 0)>0 for k in MARKETS.values())
+    blocks=[];cur=[];last=-10
+    for rn,r in rows:
+        if rn<5 or not filled(r):continue
+        if rn!=last+1 and cur:blocks.append(cur);cur=[]
+        cur.append(r);last=rn
+    if cur:blocks.append(cur)
+    multi=[b for b in blocks if 2<=len(b)<=MAX_BUNDLE_BLOCK]
+    if len(multi)<3:return False
+    good=sum(1 for b in multi if priced(b[0]) and (not any(priced(x) for x in b[1:]) or BUNDLE_NAME.search(str(b[0].get(mapping['name'],'') or ''))))
+    return good/len(multi)>=0.6
 
 def _red_text(rows_obj,rn,mapping):
     """True bila sel SKU atau nama pada baris ini berhuruf merah."""
@@ -614,6 +641,22 @@ def _bundle_roles(rows,mapping,stats,rows_obj=None):
         block.append((rn,r));last=rn
     yield from flush()
 
+def _margin_ratio(r):
+    m,p=r.get('old_margin'),r.get('price')
+    return m/p if (m is not None and p) else float('-inf')
+
+def dup_score(r,order):
+    """Urutan pilih baris dari SKU dobel: valid > L/R tidak minus > L/R/harga terbesar > paling awal."""
+    m=r.get('old_margin')
+    return (r['validation']=='OK', m is not None and m>=0, _margin_ratio(r), -order)
+
+def dup_reason(best,other):
+    if best['validation']=='OK' and other['validation']!='OK':return 'data lebih lengkap'
+    bm,om=best.get('old_margin'),other.get('old_margin')
+    if (bm is not None and bm>=0) and not (om is not None and om>=0):return 'L/R tidak minus'
+    if _margin_ratio(best)>_margin_ratio(other):return 'margin lebih sehat'
+    return 'baris lebih awal'
+
 def sync_many(paths, db_path, overrides=None):
     """Independent source snapshot for each master; transaction per file. Invalid tabs skipped."""
     overrides=overrides or {};results=[]
@@ -638,29 +681,35 @@ def sync_many(paths, db_path, overrides=None):
                         if rn>4:break
                         head.append((rn,r))
                     if looks_like_product_sheet(head):
-                        reports.append({'position':position,'sheet':sheet,'status':'TIDAK HIJAU','method':'-','reason':'Tab tidak berwarna hijau, sheet tidak diproses',
-                                        'products':0,'ok_products':0,'issue_products':0,'components':0,'warning':'Berisi judul SKU dan HARGA JUAL (INC). Warnai tab hijau bila sheet ini perlu dianalisis.'})
+                        col=getattr(iterator,'tab_color',None)
+                        other_green=is_green(col)
+                        reports.append({'position':position,'sheet':sheet,'status':'TIDAK HIJAU','method':'-',
+                                        'reason':(f'Tab berwarna hijau lain (#{col}), bukan hijau 92D050; sheet tidak diproses' if other_green else 'Tab tidak berwarna hijau 92D050, sheet tidak diproses'),
+                                        'products':0,'ok_products':0,'issue_products':0,'components':0,
+                                        'warning':(f'Tab hijau #{col} berbeda dari hijau 92D050 yang dipakai program. Ganti ke 92D050 bila sheet ini perlu dianalisis.' if other_green else 'Berisi judul SKU dan HARGA JUAL (INC). Warnai tab hijau 92D050 bila sheet ini perlu dianalisis.')})
                     continue
                 countsheet+=1
                 it=iter(iterator);sample=[]
                 for j,(rn,r) in enumerate(it):
                     sample.append((rn,r))
                     if j>=85:break
-                mapping=overrides.get((master_id,sheet))
-                ok=False;reason='';method='Mapping manual' if mapping else ''
-                if mapping is None:
-                    hm=header_mapping(sample)
+                # Urutan sama dengan program asli: mapping manual / posisi standar, lalu tebakan geser kolom.
+                # Judul kolom hanya dipakai bila posisi standar gagal DAN (tebakan gagal atau judul kolom terverifikasi),
+                # karena judul kolom adalah bukti, sedangkan geser kolom hanya tebakan (kasus CARBIDE).
+                manual=(master_id,sheet) in overrides
+                mapping=overrides.get((master_id,sheet)) or STANDARD
+                method='Mapping manual' if manual else 'Posisi standar'
+                ok,reason=assess_mapping(sample,mapping)
+                if not ok and not manual:
+                    hm=header_mapping(sample);hm_ok=False
                     if hm:
-                        ok,reason=assess_mapping(sample,hm)
-                        if ok:mapping=hm;reason='Kolom dikenali dari judul kolom; '+reason;method='Judul kolom'
-                if not ok:
-                    mapping=mapping or STANDARD
-                    ok,reason=assess_mapping(sample,mapping)
-                    if ok and not method:method='Posisi standar'
-                if not ok and (master_id,sheet) not in overrides:
-                    detected,detected_reason=try_detect_mapping(sample)
-                    if detected:
-                        mapping=detected;ok=True;reason=detected_reason;method='Tebakan geser kolom'
+                        hm_ok,hm_reason=assess_mapping(sample,hm)
+                    if hm_ok:
+                        mapping=hm;ok=True;reason='Kolom dikenali dari judul kolom; '+hm_reason;method='Judul kolom'
+                    else:
+                        detected,detected_reason=try_detect_mapping(sample)
+                        if detected:
+                            mapping=detected;ok=True;reason=detected_reason;method='Tebakan geser kolom'
                 if not ok:
                     skipped.append({'sheet':sheet,'reason':reason});maprows.append((sheet,mapping,'SKIPPED',reason))
                     reports.append({'position':position,'sheet':sheet,'status':'DILEWATI','method':'-','reason':reason,'products':0,'ok_products':0,'issue_products':0,'components':0,
@@ -671,10 +720,14 @@ def sync_many(paths, db_path, overrides=None):
                 if isinstance(iterator,SheetRows):iterator.want=set(mapping.values())
                 # Mode paket bundling: sheet bernama PAKET/BUNDLING berisi blok yang dipisah baris kosong.
                 # Baris pertama tiap blok = produk paket; baris di bawahnya = isi paket (bukan produk yang dijual terpisah).
-                bundle_mode=bool(BUNDLE_SHEET.search(sheet));report['long_blocks']=0;report['red_bundles']=0;report['dup_bundles']=0;bstats=report
-                if bundle_mode and isinstance(iterator,SheetRows):iterator.style_cols={mapping['sku'],mapping['name']}
+                report['long_blocks']=0;report['red_bundles']=0;report['dup_bundles']=0;bstats=report
+                rows_iter=__import__('itertools').chain(sample,it);bundle_mode=False
+                if BUNDLE_SHEET.search(sheet):
+                    if isinstance(iterator,SheetRows):iterator.style_cols={mapping['sku'],mapping['name']}
+                    buffered=list(rows_iter);rows_iter=iter(buffered)
+                    bundle_mode=looks_like_bundle(buffered,mapping)
+                    if not bundle_mode:report['reason']='Nama sheet mengandung PAKET/BUNDLING tetapi bentuknya bukan daftar paket; dibaca seperti sheet biasa. '+report['reason']
                 if bundle_mode:report['method']+=' + mode paket';report['reason']='Mode paket bundling: baris pertama tiap blok = produk paket, baris di bawahnya = isi paket. '+report['reason']
-                rows_iter=__import__('itertools').chain(sample,it)
                 rows_iter=_bundle_roles(rows_iter,mapping,bstats,iterator if isinstance(iterator,SheetRows) else None) if bundle_mode else ((rn,r,'product') for rn,r in rows_iter)
                 for rn,r,role in rows_iter:
                     if rn<5:continue
@@ -685,27 +738,19 @@ def sync_many(paths, db_path, overrides=None):
                         components.append((sheet,rn,str(r.get(mapping['sku'],'') or '').strip(),label+str(r.get(mapping['name'],'') or '').strip()));continue
                     sku=str(r.get(mapping['sku'],'') or '').strip()
                     if sku.upper() in ('SKU','NAMA SKU'):continue
-                    if bundle_mode and sku and not DO_NOT_UPLOAD.search(sku):
-                        # Khusus sheet paket: SKU paket yang muncul lagi -> pakai baris paling awal saja.
-                        first=bundle_seen.get(sku.upper())
-                        if first:
-                            report['dup_bundles']+=1
-                            components.append((sheet,rn,sku,f'[PAKET DOBEL - dipakai {first[0]} baris {first[1]}] '+str(r.get(mapping['name'],'') or '').strip()));continue
-                        bundle_seen[sku.upper()]=(sheet,rn)
                     no_sku=False
                     if not sku:
                         # Baris tanpa SKU tapi berisi nilai (HPP/harga/margin bukan 0, atau error rumus) = produk yang belum punya SKU.
                         if not any(not _blank(r.get(mapping[k])) and (num(r.get(mapping[k])) is None or num(r.get(mapping[k]))!=0) for k in MONEY_KEYS):continue
                         no_sku=True;sku=f'(TANPA SKU) {sheet} baris {rn}';report['no_sku']+=1
-                    if all(_blank(r.get(mapping[k])) for k in MONEY_KEYS):
-                        component_rows+=1;report['components']+=1   # komponen isi set / baris keterangan: bukan produk yang dijual
-                        components.append((sheet,rn,sku,str(r.get(mapping['name'],'') or '').strip()));continue
+                    blank_money=all(_blank(r.get(mapping[k])) for k in MONEY_KEYS)   # mis. komponen isi set: tetap tampil, tidak dihitung dobel
                     source+=1
                     report['uncalculated']+=sum(r.get(mapping[k])==UNCALCULATED for k in MONEY_KEYS)
                     for market,keys in MARKETS.items():
                         p,f,rate,margin=keys
                         rateval=num(r.get(mapping[rate]))
                         rec={'master_id':master_id,'sheet':sheet,'source_row':rn,'marketplace':market,'sku':sku,'name':str(r.get(mapping['name'],'') or '').strip(),'hpp':num(r.get(mapping['hpp'])),'price':num(r.get(mapping[p])),'old_fee':num(r.get(mapping[f])),'old_pct':rateval*100 if rateval is not None else None,'old_margin':num(r.get(mapping[margin]))}
+                        rec['_blank_money']=blank_money
                         rec['validation']=validate(dict(rec,sku='') if no_sku else rec)
                         rec['detail']=cell_detail(r,mapping,market,rn,rec) if rec['validation']!='OK' else None
                         if no_sku:rec['detail']=f"{mapping['sku']}{rn} SKU kosong"+('; '+rec['detail'] if rec['detail'] and rec['detail']!='SKU kosong' else '')
@@ -714,16 +759,33 @@ def sync_many(paths, db_path, overrides=None):
             if not countsheet:
                 results.append({'file':filename,'status':'NO_GREEN_SHEETS','sheets':0,'report':reports});continue
             # Duplicate SKU inside same master and marketplace, including cross-sheet, blocks export.
-            counts=collections.Counter((r['marketplace'],r['sku']) for r in parsed)
-            where=collections.defaultdict(list)
-            for r in parsed:
-                if counts[(r['marketplace'],r['sku'])]>1:where[(r['marketplace'],r['sku'])].append(f"{r['sheet']} baris {r['source_row']}")
-            for r in parsed:
-                if counts[(r['marketplace'],r['sku'])]>1:
+            # SKU dobel di dalam satu master (per marketplace): pilih SATU baris, sisanya ditahan (tetap tampil).
+            # Prioritas: data valid > L/R tidak minus > margin paling sehat (L/R / harga) > baris paling awal.
+            groups=collections.defaultdict(list)
+            for i,r in enumerate(parsed):
+                if not r.get('_blank_money'):groups[(r['marketplace'],r['sku'])].append((i,r))
+            dup_dropped=collections.Counter()
+            for (market,sku_),members in groups.items():
+                if len(members)<2:continue
+                locs={id(r):f"{r['sheet']} baris {r['source_row']}" for _,r in members}
+                if DO_NOT_UPLOAD.search(str(sku_)) or str(sku_).startswith('#'):
+                    # Penanda "jangan upload" atau SKU berisi error Excel (#N/A, #REF!): tidak pernah dipilih otomatis.
+                    label='SKU penanda "jangan upload"' if DO_NOT_UPLOAD.search(str(sku_)) else f'SKU berisi error Excel {sku_}'
+                    for _,r in members:
+                        if r['validation']=='OK':issues+=1
+                        r['validation']='SKU_DUPLIKAT_DI_MASTER'
+                        r['detail']=f'{label}; juga ada di: '+', '.join(v for k,v in locs.items() if k!=id(r))
+                    continue
+                best_i,best=max(members,key=lambda m:dup_score(m[1],m[0]))
+                reasons={id(r):dup_reason(best,r) for _,r in members if r is not best}
+                for _,r in members:
+                    if r is best:
+                        note=f"Dipilih dari {len(members)} baris SKU dobel (lainnya: {', '.join(v for k,v in locs.items() if k!=id(r))})"
+                        r['detail']=(r['detail']+'; ' if r.get('detail') else '')+note
+                        continue
                     if r['validation']=='OK':issues+=1
-                    r['validation']='SKU_DUPLIKAT_DI_MASTER'
-                    others=[w for w in where[(r['marketplace'],r['sku'])] if w!=f"{r['sheet']} baris {r['source_row']}"]
-                    r['detail']='SKU yang sama juga ada di: '+', '.join(others)
+                    r['validation']='SKU_DUPLIKAT_DI_MASTER';dup_dropped[r['sheet']]+=1
+                    r['detail']=f"SKU dobel; yang dipakai: {locs[id(best)]} ({reasons[id(r)]})"
             # Ringkasan per sheet: produk = baris sumber; bermasalah bila salah satu marketplace tidak OK.
             prod=collections.defaultdict(lambda:True)
             for r in parsed:prod[(r['sheet'],r['source_row'])]&=(r['validation']=='OK')
@@ -734,7 +796,7 @@ def sync_many(paths, db_path, overrides=None):
                 warn=[]
                 if rep_['method']=='Tebakan geser kolom':warn.append('Kolom ditebak dari pola geser, bukan dari judul kolom. Cek beberapa SKU di tab Detail.')
                 if rep_.get('no_sku'):warn.append(f"{rep_['no_sku']} produk punya harga/HPP tetapi SKU kosong (lihat tab Validasi).")
-                if rep_.get('dup_bundles'):rep_['reason']=f"{rep_['dup_bundles']} paket dengan SKU yang sudah muncul sebelumnya tidak dipakai (dipakai baris paling awal). "+rep_['reason']
+                if dup_dropped.get(rep_['sheet']):rep_['reason']=f"{dup_dropped[rep_['sheet']]} baris SKU dobel tidak dipakai (dipilih margin paling sehat). "+rep_['reason']
                 if rep_.get('red_bundles'):rep_['reason']=f"{rep_['red_bundles']} paket bertanda merah tidak dipakai (lihat daftar di file laporan). "+rep_['reason']
                 if rep_.get('long_blocks'):warn.append(f"{rep_['long_blocks']} blok lebih dari {MAX_BUNDLE_BLOCK} baris tanpa pemisah; dibaca sebagai produk biasa, bukan paket. Cek apakah sheet ini memang paket bundling.")
                 if rep_.get('uncalculated'):warn.append(f"{rep_['uncalculated']} sel berisi rumus yang belum dihitung. Buka file di Excel, simpan ulang, lalu upload lagi.")

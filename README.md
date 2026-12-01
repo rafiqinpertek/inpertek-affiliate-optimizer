@@ -20,11 +20,11 @@
 - **Hapus data** (tab Mapping & histori → "Hapus data tersimpan"): hapus satu upload, satu master beserta riwayatnya, atau semua data. Wajib ketik konfirmasi (`HAPUS`, nama file master, atau `HAPUS SEMUA`). Saat satu upload dihapus, riwayat perubahan upload sesudahnya dihitung ulang terhadap upload sebelumnya, dan bila yang dihapus upload terbaru, analisis kembali memakai upload sebelumnya.
 - Tab **Perubahan master** menampilkan perubahan setiap upload dibanding upload sebelumnya (komisi, harga, HPP, biaya affiliate, margin, SKU baru/hilang). Tab **Mapping & histori** menampilkan semua upload tersimpan.
 
-## Pengenalan kolom master
-1. **Dari judul kolom (utama):** SKU, NAMA, HPP di baris 1–4; lalu di bagian SHOP TOKOPEDIA dan SHOPEE (judul di baris 1) dicari HARGA JUAL (INC), AFF (nominal; tarif = kolom sebelahnya), dan L/R. Dipakai bila semua judul ditemukan dan hitungannya terverifikasi.
-2. **Posisi standar** (D, E, N, CC, DA, DB, DH, EM, FL, FM, FS).
-3. **Tebakan geser kolom (terakhir):** hanya diterima bila dibuktikan komisi nyata (nominal > 0) dan kolom SKU berisi nilai yang beragam.
-- **Baris komponen/keterangan** (SKU terisi tetapi HPP, harga, komisi, dan margin semuanya kosong, misalnya isi paket di sheet ARBOR SET) dilewati: bukan produk yang dijual, jadi tidak ikut cek duplikat. Sel berisi error rumus (mis. `#N/A`) tetap dicatat di validasi.
+## Pengenalan kolom master (urutan sama dengan program asli)
+1. **Mapping manual / posisi standar** (D, E, N, CC, DA, DB, DH, EM, FL, FM, FS).
+2. Bila posisi standar gagal: **judul kolom** (SKU, NAMA, HPP; di bagian SHOP TOKOPEDIA dan SHOPEE: HARGA JUAL (INC), AFF, L/R) bila terverifikasi.
+3. Bila tidak ada judul kolom: **tebakan geser kolom** (program asli), tetapi tebakan yang kolom SKU-nya jelas salah (nilai berulang, mis. angka "1") ditolak.
+- **Mode paket bundling** hanya aktif bila nama sheet mengandung PAKET/BUNDLING **dan** bentuknya benar-benar daftar paket (blok yang baris pertamanya berharga). Sheet lain dibaca seperti program asli.
 - `PARSER_VERSION` di `engine.py` ikut masuk sidik file, jadi saat cara baca diperbarui, file yang sama diproses ulang.
 
 ## Laporan pembacaan (berlaku untuk semua master)
@@ -36,10 +36,10 @@ Setiap upload menghasilkan laporan per sheet yang disimpan bersama snapshot:
 - **Alamat sel bermasalah** untuk setiap produk VALIDASI DATA (mis. `CC38 Harga jual Tokopedia kosong`, `EM137 Harga jual Shopee = #N/A`, atau lokasi SKU dobel).
 - Ditampilkan setelah upload, di peringatan bawah ringkasan, dan di tab **Mapping & histori**, termasuk file Excel laporan (ringkasan sheet, produk validasi data, komponen dilewati).
 - **Tidak ada baris yang hilang diam-diam:** produk yang punya HPP/harga/margin tetapi SKU kosong dicatat sebagai `(TANPA SKU) <sheet> baris <n>` dengan status SKU kosong; baris pemisah yang hanya berisi 0 diabaikan; sel berisi rumus tanpa hasil tersimpan ditandai "rumus belum dihitung".
-- **Tab hijau dikenali dari rona warnanya** (kode warna, warna tema + tint, palet lama), bukan hanya 92D050. Warna selain 92D050 dicatat di keterangan laporan.
+- **Tab hijau = 92D050** (sama dengan program asli). Tab berwarna hijau lain tidak diproses, tetapi dilaporkan sebagai peringatan agar tidak terlewat.
 - **Mode paket bundling:** sheet yang namanya mengandung PAKET atau BUNDLING dibaca per blok (dipisah baris kosong). Baris pertama tiap blok = produk paket yang dianalisis; baris di bawahnya = isi paket (dicatat, tidak dihitung sebagai produk). Paket tanpa SKU tampil sebagai SKU kosong.
 - **Paket bertanda merah tidak dipakai:** di sheet paket, blok yang baris judulnya (sel SKU atau nama) berhuruf merah dilewati beserta isinya, dan dicatat sebagai `[PAKET MERAH - tidak dipakai]` di daftar laporan. Hanya paket berhuruf hitam yang dianalisis.
-- **SKU paket dobel (khusus sheet paket):** bila SKU paket muncul lebih dari sekali, yang dipakai baris paling awal; berikutnya dicatat `[PAKET DOBEL - dipakai <sheet> baris <n>]`. SKU berisi "JANGAN" (mis. JANGAN DI UP) tidak pernah dipilih otomatis dan tetap ditahan. Sheet non-paket tidak terpengaruh.
+- **SKU dobel di dalam satu master (semua master):** per marketplace dipilih satu baris dengan prioritas: data valid > L/R tidak minus > margin paling sehat (L/R ÷ harga) > baris paling awal. Baris lain tetap tampil dengan status duplikat dan keterangan `SKU dobel; yang dipakai: <sheet> baris <n> (<alasan>)`. SKU penanda "JANGAN" atau berisi error Excel (`#N/A`) tidak pernah dipilih otomatis. Duplikat lintas master tetap ditahan.
 - Sheet hijau tanpa harga jual sama sekali dilaporkan "tidak berisi harga jual" (bukan alasan teknis).
 - Audit cakupan untuk pengembang: `python cek_cakupan.py MASTER.xlsx` membaca ulang Excel secara independen dan memastikan setiap baris berisi data di setiap sheet hijau tercatat.
 - Database lama ter-upgrade otomatis (tabel `sheet_reports`, `component_rows`, kolom `items.detail`). Master lama perlu di-upload ulang untuk mendapatkan laporan.
