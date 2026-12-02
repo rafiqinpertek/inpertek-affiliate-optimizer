@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS sheet_reports(run_id INTEGER,master_id TEXT,position 
 CREATE INDEX IF NOT EXISTS idx_reports_run ON sheet_reports(run_id);
 CREATE TABLE IF NOT EXISTS component_rows(run_id INTEGER,master_id TEXT,sheet TEXT,source_row INTEGER,sku TEXT,name TEXT);
 CREATE INDEX IF NOT EXISTS idx_components_run ON component_rows(run_id);
+CREATE TABLE IF NOT EXISTS ads_files(file_id INTEGER PRIMARY KEY AUTOINCREMENT,file_name TEXT,file_hash TEXT,marketplace TEXT,uploaded_at TEXT,total_rows INTEGER,used_rows INTEGER,note TEXT,store TEXT);
+CREATE TABLE IF NOT EXISTS ads_rules(file_id INTEGER NOT NULL,sku TEXT NOT NULL,kategori TEXT,ads_pct REAL,roas REAL,source_sheet TEXT,source_row INTEGER,note TEXT);
+CREATE INDEX IF NOT EXISTS idx_ads_rules ON ads_rules(sku,file_id);
+CREATE TABLE IF NOT EXISTS ads_table(kategori TEXT PRIMARY KEY,pct REAL,source TEXT,updated_at TEXT);
 '''
 
 # Skema setara untuk Postgres (Neon). DOUBLE PRECISION dipakai agar angka Rupiah tidak kehilangan presisi.
@@ -46,9 +50,16 @@ PG_DDL=[
  'CREATE TABLE IF NOT EXISTS component_rows(run_id BIGINT,master_id TEXT,sheet TEXT,source_row INTEGER,sku TEXT,name TEXT)',
  'CREATE INDEX IF NOT EXISTS idx_components_run ON component_rows(run_id)',
  'ALTER TABLE items ADD COLUMN IF NOT EXISTS detail TEXT',
+ 'ALTER TABLE items ADD COLUMN IF NOT EXISTS ads_pct DOUBLE PRECISION',
+ 'ALTER TABLE items ADD COLUMN IF NOT EXISTS ads_cat TEXT',
+ 'CREATE TABLE IF NOT EXISTS ads_files(file_id BIGSERIAL PRIMARY KEY,file_name TEXT,file_hash TEXT,marketplace TEXT,uploaded_at TEXT,total_rows INTEGER,used_rows INTEGER,note TEXT)',
+ 'CREATE TABLE IF NOT EXISTS ads_rules(file_id BIGINT NOT NULL,sku TEXT NOT NULL,kategori TEXT,ads_pct DOUBLE PRECISION,roas DOUBLE PRECISION,source_sheet TEXT,source_row INTEGER,note TEXT)',
+ 'CREATE INDEX IF NOT EXISTS idx_ads_rules ON ads_rules(sku,file_id)',
+ 'ALTER TABLE ads_files ADD COLUMN IF NOT EXISTS store TEXT',
+ 'CREATE TABLE IF NOT EXISTS ads_table(kategori TEXT PRIMARY KEY,pct DOUBLE PRECISION,source TEXT,updated_at TEXT)',
 ]
 
-ITEM_COLS=('run_id','master_id','sheet','source_row','marketplace','sku','name','hpp','price','old_fee','old_pct','old_margin','validation','detail')
+ITEM_COLS=('run_id','master_id','sheet','source_row','marketplace','sku','name','hpp','price','old_fee','old_pct','old_margin','validation','detail','ads_pct','ads_cat')
 REPORT_COLS=('run_id','master_id','position','sheet','status','method','reason','products','ok_products','issue_products','components','warning','no_sku')
 COMPONENT_COLS=('run_id','master_id','sheet','source_row','sku','name')
 CHANGE_COLS=('run_id','master_id','sheet','marketplace','sku','field','old_value','new_value','kind')
@@ -70,8 +81,11 @@ class Database:
             self.con.commit()
         else:
             self.con=sqlite3.connect(target,timeout=30);self.con.row_factory=sqlite3.Row;self.con.executescript(DDL)
-            if 'detail' not in [r[1] for r in self.con.execute('PRAGMA table_info(items)')]:
-                self.con.execute('ALTER TABLE items ADD COLUMN detail TEXT');self.con.commit()
+            cols=[r[1] for r in self.con.execute('PRAGMA table_info(items)')]
+            for col,typ in (('detail','TEXT'),('ads_pct','REAL'),('ads_cat','TEXT')):
+                if col not in cols:self.con.execute(f'ALTER TABLE items ADD COLUMN {col} {typ}');self.con.commit()
+            if 'store' not in [r[1] for r in self.con.execute('PRAGMA table_info(ads_files)')]:
+                self.con.execute('ALTER TABLE ads_files ADD COLUMN store TEXT');self.con.commit()
             if 'no_sku' not in [r[1] for r in self.con.execute('PRAGMA table_info(sheet_reports)')]:
                 self.con.execute('ALTER TABLE sheet_reports ADD COLUMN no_sku INTEGER');self.con.commit()
     def _sql(self,sql):
@@ -362,7 +376,7 @@ def read_workbook(path):
             yield sheet,green,rows
 
 # Naikkan versi ini bila cara membaca/memetakan Excel berubah, agar file yang sama diproses ulang.
-PARSER_VERSION='5.3-pilih-duplikat'
+PARSER_VERSION='5.4-kategori-ads'
 
 def file_sha256(path):
     h=hashlib.sha256(PARSER_VERSION.encode()+b'|')
@@ -426,6 +440,19 @@ def try_detect_mapping(sample):
         ok,reason=assess_mapping(sample,mapping)
         if ok and sku_plausible(sample,mapping):return mapping,f'Geser {delta:+d} kolom; {reason}'
     return None,None
+
+def ads_columns(sample,mapping):
+    """Kolom ADS % per marketplace dan kolom KATEGORI ADS (hanya untuk informasi & penyesuaian file kategori ADS).
+    Di semua master: judul 'ADS' (baris 3) ada 10 kolom sebelum L/R, ADS % tepat di sebelah kanannya.
+    Dipakai hanya bila judulnya benar 'ADS'; kalau tidak, dianggap tidak ada. Tidak memengaruhi pembacaan lain."""
+    head={rn:vals for rn,vals in sample if 1<=rn<=4}
+    out={'TOKOPEDIA':None,'SHOPEE':None,'cat':None}
+    for market,(_,_,_,mg) in MARKETS.items():
+        i=column_index(mapping[mg])-10
+        if i>=1 and _norm_label(head.get(3,{}).get(column_name(i)))=='ADS':out[market]=column_name(i+1)
+    for c in sorted(head.get(3,{}),key=column_index):
+        if _norm_label(head[3][c])=='KATEGORI ADS':out['cat']=c;break
+    return out
 
 def sku_plausible(rows,mapping):
     """Kolom SKU wajar bila baris yang berharga punya SKU yang cukup beragam (mencegah SKU terbaca '1')."""
@@ -717,7 +744,8 @@ def sync_many(paths, db_path, overrides=None):
                     continue
                 report={'position':position,'sheet':sheet,'status':'DIPROSES','method':method,'reason':reason,'components':0,'no_sku':0,'uncalculated':0,'tab_color':getattr(iterator,'tab_color',None)};reports.append(report)
                 maprows.append((sheet,mapping,'VALIDATED',reason))
-                if isinstance(iterator,SheetRows):iterator.want=set(mapping.values())
+                adscol=ads_columns(sample,mapping)
+                if isinstance(iterator,SheetRows):iterator.want=set(mapping.values())|{c for c in adscol.values() if c}
                 # Mode paket bundling: sheet bernama PAKET/BUNDLING berisi blok yang dipisah baris kosong.
                 # Baris pertama tiap blok = produk paket; baris di bawahnya = isi paket (bukan produk yang dijual terpisah).
                 report['long_blocks']=0;report['red_bundles']=0;report['dup_bundles']=0;bstats=report
@@ -750,6 +778,9 @@ def sync_many(paths, db_path, overrides=None):
                         p,f,rate,margin=keys
                         rateval=num(r.get(mapping[rate]))
                         rec={'master_id':master_id,'sheet':sheet,'source_row':rn,'marketplace':market,'sku':sku,'name':str(r.get(mapping['name'],'') or '').strip(),'hpp':num(r.get(mapping['hpp'])),'price':num(r.get(mapping[p])),'old_fee':num(r.get(mapping[f])),'old_pct':rateval*100 if rateval is not None else None,'old_margin':num(r.get(mapping[margin]))}
+                        adsv=num(r.get(adscol[market])) if adscol[market] else None
+                        rec['ads_pct']=adsv*100 if adsv is not None else None
+                        rec['ads_cat']=(str(r.get(adscol['cat']) or '').strip() or None) if adscol['cat'] else None
                         rec['_blank_money']=blank_money
                         rec['validation']=validate(dict(rec,sku='') if no_sku else rec)
                         rec['detail']=cell_detail(r,mapping,market,rn,rec) if rec['validation']!='OK' else None
@@ -807,9 +838,12 @@ def sync_many(paths, db_path, overrides=None):
             try:
                 con.begin()
                 rid=con.insert_id('INSERT INTO runs(master_id,source_name,file_hash,sync_time,sheet_count,source_rows,records,issues) VALUES (?,?,?,?,?,?,?,?)',(master_id,filename,filehash,now,countsheet,source,len(parsed),issues),'run_id')
-                con.bulk_insert('items',ITEM_COLS,[(rid,r['master_id'],r['sheet'],r['source_row'],r['marketplace'],r['sku'],r['name'],r['hpp'],r['price'],r['old_fee'],r['old_pct'],r['old_margin'],r['validation'],r.get('detail')) for r in parsed])
+                con.bulk_insert('items',ITEM_COLS,[(rid,r['master_id'],r['sheet'],r['source_row'],r['marketplace'],r['sku'],r['name'],r['hpp'],r['price'],r['old_fee'],r['old_pct'],r['old_margin'],r['validation'],r.get('detail'),r.get('ads_pct'),r.get('ads_cat')) for r in parsed])
                 con.bulk_insert('sheet_reports',REPORT_COLS,[(rid,master_id,x['position'],x['sheet'],x['status'],x['method'],x['reason'],x['products'],x['ok_products'],x['issue_products'],x['components'],x['warning'] or None,x.get('no_sku',0)) for x in reports])
                 con.bulk_insert('component_rows',COMPONENT_COLS,[(rid,master_id,*c) for c in components])
+                try:adstab=read_ads_table_from_master(path)
+                except Exception:adstab={}
+                if adstab:save_ads_table(con,adstab,filename,now)
                 con.execute('INSERT INTO masters(master_id,source_name,last_hash,last_run,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(master_id) DO UPDATE SET source_name=excluded.source_name,last_hash=excluded.last_hash,last_run=excluded.last_run,updated_at=excluded.updated_at',(master_id,filename,filehash,rid,now))
                 con.executemany('INSERT INTO sheet_maps VALUES(?,?,?,?,?,?) ON CONFLICT(master_id,sheet) DO UPDATE SET map_json=excluded.map_json,status=excluded.status,reason=excluded.reason,updated_at=excluded.updated_at',[(master_id,sheet,json.dumps(mapping),status,reason,now) for sheet,mapping,status,reason in maprows])
                 if old:
@@ -888,9 +922,266 @@ def delete_all(db_path):
     try:
         con.begin()
         try:
-            for t in _MASTER_TABLES:con.execute(f'DELETE FROM {t}')
+            for t in _MASTER_TABLES+('ads_rules','ads_files','ads_table'):con.execute(f'DELETE FROM {t}')
             con.commit()
         except Exception:
             con.rollback();raise
         return {'status':'ALL_DELETED'}
     finally:con.close()
+
+
+# ---------------------------------------------------------------------------
+# File kategori ADS (terpisah dari master). Isinya: SKU MASTER, KATEGORI ADS, TARGET ROAS.
+# ADS % baru = 100 / TARGET ROAS. Hanya untuk Shopee. Hanya SKU yang ada di file yang disesuaikan;
+# SKU lain tetap memakai L/R master apa adanya.
+# L/R baru = L/R master + harga jual x (ADS % master - ADS % baru) / 100
+# ---------------------------------------------------------------------------
+ADS_MARKET='SHOPEE'
+ADS_COLS=('file_id','sku','kategori','ads_pct','roas','source_sheet','source_row','note')
+
+def sku_key(s):
+    return str(s or '').strip().upper()
+
+ADS_SKIP_SHEET=re.compile(r'NONAKTIF|NON AKTIF|JEDA',re.I)
+
+def kat_key(v):
+    return ' '.join(str(v or '').upper().split())
+
+def _ext_cells(xml):
+    import html as _h
+    rows={}
+    for c,r,v in re.findall(r'<cell r="([A-Z]+)(\d+)"[^>]*>\s*<v>(.*?)</v>',xml,re.S):rows.setdefault(int(r),{})[c]=_h.unescape(v)
+    return rows
+
+def read_ads_table_from_master(path):
+    """Salinan tabel '14. KATEGORI ADS.xlsx' yang tersimpan di dalam master (external link Excel).
+    Kunci 'ADS-<KATEGORI>' -> ADS % (persen)."""
+    from urllib.parse import unquote
+    out={}
+    with zipfile.ZipFile(path) as z:
+        for n in z.namelist():
+            if not re.match(r'xl/externalLinks/externalLink\d+\.xml$',n):continue
+            rel=n.replace('externalLinks/','externalLinks/_rels/')+'.rels'
+            try:tgt=unquote(re.search(r'Target="([^"]+)"',z.read(rel).decode('utf-8','ignore')).group(1)).upper()
+            except Exception:continue
+            if 'KATEGORI ADS' not in tgt:continue
+            for d in _ext_cells(z.read(n).decode('utf-8','ignore')).values():
+                k=kat_key(d.get('A'));v=num(d.get('D'))
+                if k.startswith('ADS-') and v is not None:out[k]=v*100 if v<=1 else v
+    return out
+
+def read_ads_table_file(path):
+    """File '14. KATEGORI ADS.xlsx' langsung: kolom A berisi ADS-<KATEGORI>, kolom PERSENTASE berisi ADS %."""
+    import openpyxl
+    wb=openpyxl.load_workbook(path,read_only=True,data_only=True);out={}
+    try:
+        for ws in wb.worksheets:
+            pi=None
+            for row in ws.iter_rows(values_only=True):
+                if pi is None:
+                    labels=[_norm_label(v) for v in row]
+                    if 'PERSENTASE' in labels:pi=labels.index('PERSENTASE')
+                    continue
+                k=kat_key(row[0] if row else None);v=num(row[pi]) if len(row)>pi else None
+                if k.startswith('ADS-') and v is not None:out[k]=v*100 if v<=1 else v
+    finally:wb.close()
+    return out
+
+def save_ads_table(con,table,source,when=None):
+    when=when or datetime.now(timezone.utc).isoformat()
+    con.executemany('INSERT INTO ads_table(kategori,pct,source,updated_at) VALUES(?,?,?,?) ON CONFLICT(kategori) DO UPDATE SET pct=excluded.pct,source=excluded.source,updated_at=excluded.updated_at',
+                    [(k,float(v),source,when) for k,v in table.items()])
+
+def import_ads_table_file(db_path,path,display_name=None):
+    t=read_ads_table_file(path)
+    if not t:raise ValueError('Tidak ada baris ADS-<KATEGORI> dengan kolom PERSENTASE.')
+    con=db_connect(db_path)
+    try:
+        con.begin()
+        try:save_ads_table(con,t,display_name or os.path.basename(path));con.commit()
+        except Exception:con.rollback();raise
+    finally:con.close()
+    return len(t)
+
+def ads_table_info(db_path):
+    con=db_connect(db_path)
+    try:
+        r=con.execute('SELECT COUNT(*) AS n, MAX(updated_at) AS u FROM ads_table').fetchone()
+        return int(r['n'] or 0),r['u']
+    finally:con.close()
+
+def parse_ads_file(path):
+    """Baca SEMUA sheet yang punya judul KATEGORI ADS dan TARGET ROAS (baris judul di 1-5).
+    Kolom SKU = 'SKU MASTER' terdekat di kiri KATEGORI ADS; bila tidak ada, 'SKU ADS'/'SKU' terdekat.
+    Baris tanpa SKU atau tanpa TARGET ROAS angka (mis. belum diisi / BELOM ADA DATANYA) dilewati.
+    SKU yang muncul beberapa kali (di sheet sama atau beda) dengan ROAS berbeda: dipakai ADS % terbesar (paling aman untuk margin)."""
+    import openpyxl
+    # Hanya sheet bertab hijau 92D050 (aturan warna sama dengan master).
+    green={}
+    for sheet,is_g,it in read_workbook(path):green[sheet]=(is_g,getattr(it,'tab_color',None))
+    wb=openpyxl.load_workbook(path,read_only=True,data_only=True)
+    best={};sheets=[];skipped=[];total=nodata=nosku=0
+    try:
+        for ws in wb.worksheets:
+            if not green.get(ws.title,(False,None))[0]:
+                col=green.get(ws.title,(False,None))[1]
+                skipped.append(f"{ws.title} (tab tidak hijau)" if not col else f"{ws.title} (tab #{col}, bukan hijau 92D050)");continue
+            if ADS_SKIP_SHEET.search(ws.title):skipped.append(f"{ws.title} (nama NONAKTIF/JEDA)");continue
+            found=None
+            for hr,row in enumerate(ws.iter_rows(min_row=1,max_row=5,values_only=True),1):
+                labels=[_norm_label(v) for v in row]
+                if 'KATEGORI ADS' in labels and 'TARGET ROAS' in labels:
+                    ki=labels.index('KATEGORI ADS');ri=labels.index('TARGET ROAS')
+                    skus=[i for i,l in enumerate(labels) if l=='SKU MASTER' and i<ki] or [i for i,l in enumerate(labels) if l in ('SKU ADS','SKU') and i<ki]
+                    if skus:found=(hr,skus[-1],ki,ri,labels[skus[-1]])
+                    break
+            if not found:continue
+            hr,si,ki,ri,skulabel=found;used=0;st_total=st_nodata=st_nosku=0
+            for rn,row in enumerate(ws.iter_rows(min_row=hr+1,values_only=True),hr+1):
+                row=list(row)+[None]*(max(si,ki,ri)+1-len(row))
+                if all(v is None or str(v).strip()=='' for v in row):continue
+                st_total+=1
+                sku=sku_key(row[si])
+                if not sku or sku.startswith('#'):st_nosku+=1;continue   # kosong atau error Excel (#N/A, #REF!)
+                roas=num(row[ri])
+                if roas is None or roas<=0:st_nodata+=1;continue
+                kat=kat_key(row[ki])
+                if not kat:st_nodata+=1;continue
+                used+=1
+                best.setdefault((sku,kat),{'sku':sku,'kategori':kat,'ads_pct':round(100.0/roas,4),'roas':roas,'source_sheet':ws.title,'source_row':rn,'note':None})
+            sheets.append({'sheet':ws.title,'sku_col':skulabel,'rows':st_total,'used':used,'no_data':st_nodata,'no_sku':st_nosku})
+            total+=st_total;nodata+=st_nodata;nosku+=st_nosku
+        if not sheets:
+            raise ValueError('Tidak ada sheet bertab hijau 92D050 dengan judul kolom KATEGORI ADS, TARGET ROAS, dan SKU MASTER / SKU ADS'+(f" (dilewati: {', '.join(skipped)})" if skipped else '')+'. Warnai tab sheet yang dipakai dengan hijau 92D050.')
+        skus=collections.Counter(k[0] for k in best)
+        return {'sheet':', '.join(x['sheet'] for x in sheets),'sheets':sheets,'skipped_sheets':skipped,'rules':list(best.values()),'skus':len(skus),
+                'total':total,'no_data':nodata,'no_sku':nosku,'conflicts':sum(1 for v in skus.values() if v>1)}
+    finally:wb.close()
+
+ADS_STORES=('SHOPEE 1','SHOPEE 2','SHOPEE 5')
+
+def guess_store(file_name):
+    """Tebak toko dari nama file, mis. ..._SHP_01_... -> SHOPEE 1. None bila tidak jelas."""
+    m=re.search(r'(?:SHP|SHOPEE)[\s_\-]*0*(\d+)',str(file_name or ''),re.I)
+    return f'SHOPEE {int(m.group(1))}' if m else None
+
+def import_ads_file(db_path,path,display_name=None,store=None):
+    name=display_name or os.path.basename(path)
+    store=(store or guess_store(name) or 'SHOPEE').upper()
+    h=hashlib.sha256()
+    with open(path,'rb') as f:
+        for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
+    fh=h.hexdigest()
+    con=db_connect(db_path)
+    try:
+        dup=con.execute('SELECT file_id FROM ads_files WHERE file_hash=?',(fh,)).fetchone()
+        if dup:return {'status':'UNCHANGED','file':name}
+        parsed=parse_ads_file(path)
+        # Bandingkan dengan file terakhir untuk toko yang sama (file baru menggantikan file lama toko itu).
+        prev=con.execute('SELECT file_id,file_name FROM ads_files WHERE store=? ORDER BY file_id DESC LIMIT 1',(store,)).fetchone()
+        diff=None
+        if prev:
+            old=collections.defaultdict(set);new=collections.defaultdict(set)
+            for r in con.execute('SELECT sku,kategori FROM ads_rules WHERE file_id=?',(int(prev['file_id']),)).fetchall():old[r['sku']].add(r['kategori'] or '')
+            for r in parsed['rules']:new[r['sku']].add(r['kategori'] or '')
+            changed=[k for k in set(old)&set(new) if old[k]!=new[k]]
+            diff={'previous':prev['file_name'],'added':sorted(set(new)-set(old)),'removed':sorted(set(old)-set(new)),'changed':sorted(changed)}
+        per=', '.join(f"{x['sheet']} {x['used']}" for x in parsed['sheets'])
+        note=(f"{parsed['skus']} SKU dipakai (baris per sheet: {per}); {parsed['no_sku']} baris belum ada SKU, {parsed['no_data']} baris belum ada kategori/TARGET ROAS"
+              +(f"; {parsed['conflicts']} SKU punya lebih dari satu kategori (dipakai ADS % terbesar)" if parsed['conflicts'] else '')
+              +(f"; sheet dilewati: {', '.join(parsed['skipped_sheets'])}" if parsed['skipped_sheets'] else ''))
+        con.begin()
+        try:
+            fid=con.insert_id('INSERT INTO ads_files(file_name,file_hash,marketplace,uploaded_at,total_rows,used_rows,note,store) VALUES (?,?,?,?,?,?,?,?)',
+                              (name,fh,ADS_MARKET,datetime.now(timezone.utc).isoformat(),parsed['total'],parsed['skus'],note,store),'file_id')
+            con.bulk_insert('ads_rules',ADS_COLS,[(fid,r['sku'],r['kategori'],r['ads_pct'],r['roas'],r['source_sheet'],r['source_row'],r['note']) for r in parsed['rules']])
+            con.commit()
+        except Exception:
+            con.rollback();raise
+        return {'status':'IMPORTED','file':name,'file_id':fid,'used':parsed['skus'],'note':note,'store':store,'diff':diff}
+    finally:con.close()
+
+def load_ads_table(db_path_or_con):
+    con=db_connect(db_path_or_con) if isinstance(db_path_or_con,str) else db_path_or_con
+    try:return {r['kategori']:float(r['pct']) for r in con.execute('SELECT kategori,pct FROM ads_table').fetchall()}
+    finally:
+        if isinstance(db_path_or_con,str):con.close()
+
+def load_ads_rules(db_path):
+    """Aturan per SKU. ADS % = tabel KATEGORI ADS (sama dengan rumus master: VLOOKUP 'ADS-<kategori>').
+    Per toko: file yang paling akhir di-upload untuk toko itu.
+    Antar toko / kategori ganda (harga Shopee di master hanya satu): dipakai ADS % terbesar.
+    Kategori yang tidak ada di tabel -> ads_pct None (SKU ditahan sebagai validasi data)."""
+    con=db_connect(db_path)
+    try:
+        df=con.query_df('SELECT r.*, f.file_name, f.uploaded_at, f.store FROM ads_rules r JOIN ads_files f ON f.file_id=r.file_id ORDER BY r.file_id')
+        table=load_ads_table(con)
+    finally:con.close()
+    if df.empty:return {}
+    df['store']=df['store'].fillna('SHOPEE')
+    latest=df.groupby(['store','sku'])['file_id'].transform('max')
+    df=df[df.file_id==latest]
+    out={}
+    for sku,g in df.groupby('sku',sort=False):
+        per=[]
+        for r in g.sort_values(['store','kategori']).to_dict('records'):
+            pct=table.get('ADS-'+kat_key(r['kategori']))
+            per.append((r['store'],r['kategori'],pct))
+        known=[p for p in per if p[2] is not None]
+        missing=[p for p in per if p[2] is None]
+        top=max(known,key=lambda p:p[2]) if known else None
+        best={'sku':sku,'per_store':per,'missing':[f"{st} {k}" for st,k,_ in missing],
+              'store':top[0] if top else per[0][0],'kategori':top[1] if top else per[0][1],
+              'ads_pct':None if missing or not top else top[2],'file_name':g.iloc[-1]['file_name']}
+        out[sku]=best
+    return out
+
+def list_ads_files(db_path):
+    con=db_connect(db_path)
+    try:return con.query_df('SELECT file_id,store,file_name,uploaded_at,total_rows,used_rows,note FROM ads_files ORDER BY file_id DESC')
+    finally:con.close()
+
+def delete_ads_file(db_path,file_id):
+    con=db_connect(db_path)
+    try:
+        con.begin()
+        try:
+            con.execute('DELETE FROM ads_rules WHERE file_id=?',(int(file_id),))
+            con.execute('DELETE FROM ads_files WHERE file_id=?',(int(file_id),))
+            con.commit()
+        except Exception:
+            con.rollback();raise
+        return {'status':'DELETED'}
+    finally:con.close()
+
+def _pct_txt(v):
+    return f'{v:.2f}'.rstrip('0').rstrip('.').replace('.',',')+'%'
+
+def apply_ads(rec,rules):
+    """Kembalikan (rec_untuk_analisis, info). rec asli tidak diubah.
+    info=None bila SKU tidak ada di file kategori ADS atau bukan Shopee."""
+    if rec.get('marketplace')!=ADS_MARKET or not rules:return rec,None
+    rule=rules.get(sku_key(rec.get('sku')))
+    if rule is None:return rec,None
+    per=rule.get('per_store') or [(rule.get('store') or 'SHOPEE',rule.get('kategori'),rule['ads_pct'])]
+    stores=', '.join(f"{st} {k or '-'} "+(_pct_txt(p) if p is not None else '(tidak ada di tabel)') for st,k,p in per)
+    info={'kategori_baru':rule.get('kategori'),'ads_baru':rule['ads_pct'],'file':rule.get('file_name'),'store':rule.get('store'),'stores':stores,'adjust':None,'note':None}
+    if rec.get('validation')!='OK':return rec,info
+    if rule['ads_pct'] is None:
+        info['note']=f"Kategori ADS {', '.join(rule.get('missing') or [])} tidak ada di tabel KATEGORI ADS; L/R tidak bisa disesuaikan. Upload master terbaru atau file tabel 14. KATEGORI ADS."
+        return dict(rec,validation='KATEGORI_ADS_TIDAK_ADA_DI_TABEL'),info
+    cur=rec.get('ads_pct')
+    try:cur=None if cur is None or (isinstance(cur,float) and math.isnan(cur)) else float(cur)
+    except (TypeError,ValueError):cur=None
+    if cur is None:
+        out=dict(rec,validation='ADS_MASTER_TIDAK_TERBACA')
+        info['note']='SKU ada di file kategori ADS, tetapi ADS % Shopee di master belum terbaca. Upload ulang master ini agar L/R bisa disesuaikan.'
+        return out,info
+    adj=float(rec['price'])*(cur-rule['ads_pct'])/100
+    info['adjust']=adj
+    out=dict(rec,old_margin=float(rec['old_margin'])+adj)
+    kat_lama=rec.get('ads_cat') or '-'
+    src=f"dari {rule.get('store') or 'file'}" if len(per)==1 else f"dari {rule.get('store')} (ADS terbesar dari: {stores})"
+    info['note']=(f"Kategori ADS Shopee {kat_lama} ({_pct_txt(cur)}) -> {rule.get('kategori') or '-'} ({_pct_txt(rule['ads_pct'])}) {src}: "
+                  f"L/R {_rp(rec['old_margin'])} -> {_rp(out['old_margin'])}.")
+    return out,info

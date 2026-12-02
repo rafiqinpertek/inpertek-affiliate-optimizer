@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 import xlsxwriter
 from functools import partial
-from engine import db_connect, sync_many, analyze, MODES, is_postgres, storage_label, delete_run, delete_master, delete_all, PARSER_VERSION
+from engine import db_connect, sync_many, analyze, MODES, is_postgres, storage_label, delete_run, delete_master, delete_all, PARSER_VERSION, import_ads_file, load_ads_rules, list_ads_files, delete_ads_file, apply_ads, guess_store, ADS_STORES, ads_table_info, import_ads_table_file
 
 st.set_page_config(page_title='INPERTEK | Affiliate Optimizer V5.3',page_icon='📈',layout='wide')
 
@@ -147,7 +147,7 @@ def load_history(db,master_ids,latest_run):
         return runs,changes
     finally:con.close()
 
-MONEY=['HARGA JUAL (RP)','HPP (RP)','BIAYA AFF AWAL (RP)','MARGIN MASTER (RP)','MARGIN SEBELUM AFF (RP)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','SELISIH MARGIN - KOMISI (RP)']
+MONEY=['HARGA JUAL (RP)','HPP (RP)','BIAYA AFF AWAL (RP)','MARGIN MASTER (RP)','PENYESUAIAN ADS (RP)','MARGIN DIPAKAI (RP)','MARGIN SEBELUM AFF (RP)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','SELISIH MARGIN - KOMISI (RP)']
 GUIDE={
 'MASTER':'File master yang menjadi asal produk.','SHEET':'Worksheet hijau tempat data berasal.','BARIS':'Nomor baris pada worksheet asli.',
 'MARKETPLACE':'TOKOPEDIA mencakup TikTok Shop sesuai keputusan internal.','SKU':'Kode produk di master.','NAMA PRODUK':'Nama asli pada master.',
@@ -158,7 +158,10 @@ GUIDE={
 'BIAYA KOMISI USULAN (RP)':'Harga jual dikali persentase baru (asumsi basis = harga jual).',
 'SISA MARGIN USULAN (RP)':'Margin sebelum affiliate dikurangi biaya komisi baru.', 'SELISIH MARGIN - KOMISI (RP)':'Sisa margin dikurangi biaya komisi baru.',
 'PERUBAHAN KOMISI (POIN %)':'Selisih tarif usulan dengan tarif awal, dalam poin persentase.','RASIO MARGIN / KOMISI':'Rasio sisa margin terhadap biaya affiliate usulan; untuk standar minimal 1.','STATUS':'Naik/turun/tetap/nonaktif/validasi/peluang khusus sesuai perhitungan.', 'VALIDASI':'OK berarti data lolos pemeriksaan dasar, bukan verifikasi batas resmi marketplace.',
-'ALASAN':'Pertimbangan sistem untuk tindakan terhadap SKU.', 'SEL YANG PERLU DICEK':'Alamat sel di master yang kosong, bernilai 0, atau error sehingga baris tidak bisa dianalisis.'}
+'ALASAN':'Pertimbangan sistem untuk tindakan terhadap SKU.',
+'KATEGORI ADS MASTER':'Kategori ADS yang tertulis di master (mis. RYU A).','ADS MASTER (%)':'ADS % yang dipakai master saat menghitung L/R.',
+'KATEGORI ADS BARU':'Kategori ADS dari file kategori ADS yang di-upload (khusus Shopee). Kosong = tidak ada perubahan. Bila SKU ada di beberapa toko, dipakai yang ADS %-nya terbesar.','KATEGORI ADS PER TOKO':'Kategori ADS dan ADS % SKU ini di tiap toko Shopee yang file-nya di-upload.','ADS BARU (%)':'ADS % kategori baru menurut tabel KATEGORI ADS (sama dengan rumus master).',
+'PENYESUAIAN ADS (RP)':'Harga jual × (ADS % master − ADS % baru). Negatif = margin berkurang karena ADS naik.','MARGIN DIPAKAI (RP)':'L/R master + penyesuaian ADS. Angka inilah yang dipakai menghitung komisi.', 'SEL YANG PERLU DICEK':'Alamat sel di master yang kosong, bernilai 0, atau error sehingga baris tidak bisa dianalisis.'}
 
 def rupiah(v):
     try:
@@ -289,17 +292,24 @@ st.markdown('''<header class="hero">
 <div class="hero-line"></div>
 </header>''',unsafe_allow_html=True)
 @st.cache_data(show_spinner=False,max_entries=8)
-def analyze_all(db,ids,mode,min_profit,cap,target,step,max_raise):
-    """Analisis per baris untuk seluruh snapshot terpilih. Di-cache: hanya dihitung ulang bila data atau kebijakan berubah."""
+def analyze_all(db,ids,mode,min_profit,cap,target,step,max_raise,ads_key=None):
+    """Analisis per baris untuk seluruh snapshot terpilih. Di-cache: hanya dihitung ulang bila data, kebijakan, atau file kategori ADS berubah."""
     base=load_items(db,ids)
+    rules=load_ads_rules(db) if ads_key else {}
     rows=[]
     for r in base.to_dict('records'):
-        result=analyze(r,mode=mode,min_profit=min_profit,max_pct=cap,target_pct=target,step=step,max_increase=max_raise)
+        used,info=apply_ads(r,rules)
+        result=analyze(used,mode=mode,min_profit=min_profit,max_pct=cap,target_pct=target,step=step,max_increase=max_raise)
+        if info and info.get('note'):result['reason']=info['note']+' '+result['reason']
+        detail=r.get('detail') or ''
+        if used.get('validation')=='ADS_MASTER_TIDAK_TERBACA':detail=(detail+'; ' if detail else '')+'ADS % Shopee master belum terbaca: upload ulang master ini'
         rows.append({'MASTER':r['master_name'],'SHEET':r['sheet'],'BARIS':r['source_row'],'MARKETPLACE':r['marketplace'],'SKU':r['sku'],'NAMA PRODUK':r['name'],
-                     'HARGA JUAL (RP)':r['price'],'HPP (RP)':r['hpp'],'KOMISI AWAL (%)':r['old_pct'],'BIAYA AFF AWAL (RP)':r['old_fee'],'MARGIN MASTER (RP)':r['old_margin'],
+                     'HARGA JUAL (RP)':r['price'],'HPP (RP)':r['hpp'],'KOMISI AWAL (%)':r['old_pct'],'BIAYA AFF AWAL (RP)':r['old_fee'],
+                     'KATEGORI ADS MASTER':r.get('ads_cat') or '','ADS MASTER (%)':r.get('ads_pct'),'KATEGORI ADS BARU':(info.get('kategori_baru') or '') if info else '','KATEGORI ADS PER TOKO':(info.get('stores') or '') if info else '','ADS BARU (%)':info['ads_baru'] if info else None,
+                     'MARGIN MASTER (RP)':r['old_margin'],'PENYESUAIAN ADS (RP)':info.get('adjust') if info else None,'MARGIN DIPAKAI (RP)':used['old_margin'],
                      'MARGIN SEBELUM AFF (RP)':result['margin_before'],'BATAS KOMISI (%)':result['hard_cap'],'KOMISI USULAN (%)':result['proposed_pct'],
                      'PERUBAHAN KOMISI (POIN %)':(result['proposed_pct']-r['old_pct'] if result['proposed_pct'] is not None and r['old_pct'] is not None else None),'BIAYA KOMISI USULAN (RP)':result['proposed_fee'],'SISA MARGIN USULAN (RP)':result['margin_new'],'SELISIH MARGIN - KOMISI (RP)':result['balance'],'PORSI AFFILIATE DARI MARGIN (%)':(result['affiliate_share']*100 if result['affiliate_share'] is not None else None),
-                     'RASIO MARGIN / KOMISI':(result['margin_new']/result['proposed_fee'] if result['proposed_fee'] and result['margin_new'] is not None else None),'STATUS':result['status'],'VALIDASI':r['validation'],'ALASAN':result['reason'],'SEL YANG PERLU DICEK':r.get('detail') or ''})
+                     'RASIO MARGIN / KOMISI':(result['margin_new']/result['proposed_fee'] if result['proposed_fee'] and result['margin_new'] is not None else None),'STATUS':result['status'],'VALIDASI':used['validation'],'ALASAN':result['reason'],'SEL YANG PERLU DICEK':detail})
     return pd.DataFrame(rows)
 
 try:db_connect(DB).close()
@@ -308,6 +318,7 @@ except Exception:
     else:st.error('Database sementara tidak dapat dibuka.')
     st.stop()
 if st.session_state.get('flash'):st.success(st.session_state.pop('flash'))
+if st.session_state.get('ads_warn'):st.warning(st.session_state.pop('ads_warn'))
 
 with st.sidebar:
     st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v5.3</div><div class="brand-sub">Versi pembaca: '+PARSER_VERSION+'</div></div></div>',unsafe_allow_html=True)
@@ -343,6 +354,58 @@ with st.sidebar:
                         if r.get('report'):show_report(r['file'],pd.DataFrame(r['report']))
             except Exception:
                 st.error('Impor gagal. Periksa file XLSX dan pengaturan workbook. Data sebelumnya tetap tersedia.')
+    with st.expander('Kategori ADS Shopee (opsional)',expanded=False):
+        st.caption('Satu file per toko Shopee. SKU yang ada di file memakai kategori ADS dari file; SKU yang tidak ada tetap memakai master. ADS % diambil dari tabel KATEGORI ADS (sama dengan rumus master). Upload ulang untuk toko yang sama menggantikan file lama toko itu. SKU yang ada di beberapa toko memakai ADS % terbesar. Hanya sheet bertab hijau 92D050 yang dibaca (sama seperti master).')
+        _tn,_tu=ads_table_info(DB)
+        st.caption(f'Tabel KATEGORI ADS: {_tn:,} kategori'.replace(',','.')+(f', diperbarui {wib(_tu)} (otomatis dari master yang di-upload).' if _tn else ' — belum ada. Upload ulang master agar tabelnya terbaca.'))
+        ads_up=st.file_uploader('File kategori ADS (.xlsx)',type=['xlsx'],key=f"ads_up_{st.session_state.get('ads_round',0)}")
+        _g=guess_store(ads_up.name) if ads_up else None
+        store=st.selectbox('Untuk toko',list(ADS_STORES),index=list(ADS_STORES).index(_g) if _g in ADS_STORES else 0,key=f"ads_store_{st.session_state.get('ads_round',0)}_{_g}")
+        if st.button('Simpan file kategori ADS',disabled=not ads_up,width='stretch'):
+            msgs=[]
+            with tempfile.TemporaryDirectory() as d:
+                for u in [ads_up]:
+                    p=os.path.join(d,'ads.xlsx')
+                    with open(p,'wb') as f:f.write(u.getvalue())
+                    try:
+                        r=import_ads_file(DB,p,os.path.basename(u.name),store)
+                        if r['status']!='IMPORTED':msgs.append(f"{store} · {u.name}: sudah pernah di-upload, dilewati.")
+                        else:
+                            m=f"{store} · {u.name}: {r['note']}."
+                            d_=r.get('diff')
+                            if d_:
+                                m+=f" Dibanding file sebelumnya ({d_['previous']}): {len(d_['added'])} SKU baru, {len(d_['changed'])} SKU berubah kategori/ROAS, {len(d_['removed'])} SKU tidak ada lagi."
+                                if d_['removed']:
+                                    st.session_state['ads_warn']=(f"PERHATIAN {store}: {len(d_['removed'])} SKU yang ada di file sebelumnya tidak ada di file baru, jadi SKU itu kembali memakai kategori ADS master. "
+                                        f"Pastikan file baru adalah versi lengkap. Contoh: {', '.join(d_['removed'][:10])}{' …' if len(d_['removed'])>10 else ''}. "
+                                        "Kalau keliru, hapus file baru ini di daftar File tersimpan, maka file sebelumnya dipakai lagi.")
+                            msgs.append(m)
+                    except Exception as e:
+                        msgs.append(f"{u.name}: gagal dibaca. {e}")
+            analyze_all.clear();st.session_state['ads_round']=st.session_state.get('ads_round',0)+1
+            st.session_state['flash']=' | '.join(msgs);st.rerun()
+        tab_up=st.file_uploader('Tabel 14. KATEGORI ADS (opsional)',type=['xlsx'],key=f"ads_tab_{st.session_state.get('ads_round',0)}",help='Hanya perlu bila ada kategori baru yang belum ada di master. Tabel dari master tetap terbaca otomatis.')
+        if tab_up and st.button('Perbarui tabel kategori ADS',width='stretch'):
+            with tempfile.TemporaryDirectory() as d:
+                p=os.path.join(d,'tabel.xlsx')
+                with open(p,'wb') as f:f.write(tab_up.getvalue())
+                try:n=import_ads_table_file(DB,p,os.path.basename(tab_up.name));msg=f'Tabel kategori ADS diperbarui: {n} kategori dari {tab_up.name}.'
+                except Exception as e:msg=f'{tab_up.name}: gagal dibaca. {e}'
+            analyze_all.clear();st.session_state['ads_round']=st.session_state.get('ads_round',0)+1
+            st.session_state['flash']=msg;st.rerun()
+        ads_files=list_ads_files(DB)
+        if ads_files.empty:st.caption('Belum ada file kategori ADS. Analisis memakai L/R master apa adanya.')
+        else:
+            st.markdown('**File tersimpan** (per toko, yang dipakai = paling baru)')
+            seen=set()
+            for f in ads_files.itertuples():
+                st_=f.store or 'SHOPEE';tag='dipakai' if st_ not in seen else 'tidak dipakai (ada yang lebih baru)';seen.add(st_)
+                st.caption(f"{st_} · {f.file_name} · {f.used_rows} SKU · {wib(f.uploaded_at)} · {tag}")
+            labels={f"{f.store or 'SHOPEE'} · {f.file_name} ({wib(f.uploaded_at)})":int(f.file_id) for f in ads_files.itertuples()}
+            pick=st.selectbox('Hapus file',list(labels),key='ads_del_pick',help='SKU dari file yang dihapus kembali memakai L/R master (atau file lain yang masih ada).')
+            if st.button('Hapus file ini',key='ads_del_btn',width='stretch'):
+                delete_ads_file(DB,labels[pick]);analyze_all.clear()
+                st.session_state['flash']=f'File kategori ADS {pick} dihapus.';st.rerun()
     st.divider()
     step_header(2,'Kebijakan komisi')
     st.caption('Aturan pokok: setelah komisi baru, sisa margin selalu lebih besar dari komisi dengan jarak aman. Margin master dibaca sebagai margin bersih (sudah dikurangi komisi awal).')
@@ -374,7 +437,9 @@ components=con.query_df(f'SELECT m.source_name AS master_name, c.sheet, c.source
 no_report=sorted(set(chosen.source_name)-set(reports.master_name)) if 'master_name' in reports else sorted(chosen.source_name)
 con.close()
 with st.spinner('Menghitung rekomendasi...'):
-    full=analyze_all(DB,tuple(sorted(ids)),mode,float(min_profit),float(cap),float(target),step,max_raise)
+    _ads=list_ads_files(DB)
+    ads_key=(tuple(_ads.file_id.astype(int).tolist()),ads_table_info(DB)) if not _ads.empty else None
+    full=analyze_all(DB,tuple(sorted(ids)),mode,float(min_profit),float(cap),float(target),step,max_raise,ads_key)
     runs_all,change=load_history(DB,tuple(sorted(chosen.master_id)),int(max(ids)))
 with st.sidebar:
     step_header(3,'Filter data')
@@ -382,12 +447,14 @@ with st.sidebar:
     sheet_filter=st.selectbox('Worksheet sumber',['SEMUA']+sorted(full.SHEET.dropna().unique().tolist()))
     keyword=st.text_input('Cari SKU / nama produk')
     validity=st.selectbox('Validasi',['SEMUA','HANYA OK','BERMASALAH'])
+    ads_only=st.selectbox('Kategori ADS',['SEMUA','HANYA YANG ADA DI FILE KATEGORI ADS'],disabled=ads_key is None,help='Tampilkan hanya SKU Shopee yang L/R-nya disesuaikan dari file kategori ADS.')
 output=full
 if market!='SEMUA':output=output[output.MARKETPLACE==market]
 if sheet_filter!='SEMUA':output=output[output.SHEET==sheet_filter]
 if keyword:output=output[output.SKU.fillna('').astype(str).str.contains(keyword,case=False,regex=False)|output['NAMA PRODUK'].fillna('').astype(str).str.contains(keyword,case=False,regex=False)]
 if validity=='HANYA OK':output=output[output.VALIDASI=='OK']
 if validity=='BERMASALAH':output=output[output.VALIDASI!='OK']
+if ads_only!='SEMUA':output=output[output['KATEGORI ADS BARU'].fillna('').astype(str)!='']
 if output.empty:st.info('Tidak ada produk sesuai filter.');st.stop()
 output=output.reset_index(drop=True)
 
@@ -441,6 +508,17 @@ with tabs[2]:
         paged_table(problems[['MASTER','SHEET','BARIS','MARKETPLACE','SKU','SEL YANG PERLU DICEK','VALIDASI','NAMA PRODUK','DUPLIKAT LINTAS MASTER']],'validasi',hide_index=True,width='stretch')
         st.download_button('Download validasi (CSV)',partial(csv_bytes,problems.copy()),'INPERTEK_VALIDASI_V52.csv','text/csv')
     else:st.success('Tidak ada masalah pada data yang sedang dipilih.')
+    if ads_key:
+        st.subheader('SKU di file kategori ADS yang tidak ditemukan di master')
+        _rules=load_ads_rules(DB)
+        _known=set(full.loc[full.MARKETPLACE=='SHOPEE','SKU'].fillna('').astype(str).str.strip().str.upper())
+        _miss=pd.DataFrame([{'SKU':k,'TOKO & KATEGORI ADS':', '.join(f"{s_} {kt or '-'} {p:g}%" for s_,kt,p in v.get('per_store',[]))} for k,v in _rules.items() if k not in _known])
+        st.caption(f'{len(_rules):,} SKU ada di file kategori ADS; {len(_rules)-len(_miss):,} cocok dengan SKU Shopee di master terpilih.'.replace(',','.'))
+        if _miss.empty:st.success('Semua SKU di file kategori ADS ditemukan di master terpilih.')
+        else:
+            st.warning(f'{len(_miss):,} SKU tidak ditemukan di master yang sedang dipilih: bisa salah ketik, SKU-nya ada di master lain yang belum dipilih/di-upload, atau belum masuk master. SKU ini tidak memengaruhi perhitungan.'.replace(',','.'))
+            paged_table(_miss,'ads_miss',hide_index=True,width='stretch',height=300)
+            st.download_button('Download SKU tidak ditemukan (CSV)',partial(csv_bytes,_miss.copy()),'INPERTEK_ADS_SKU_TIDAK_DITEMUKAN.csv','text/csv')
 with tabs[3]:
     st.subheader('Riwayat perubahan master')
     st.caption('Setiap upload master dibandingkan dengan upload sebelumnya dari master yang sama. Riwayat ini '+('tersimpan permanen.' if PERSISTENT else 'masih sementara: hilang saat app restart. Hubungkan Neon agar permanen.'))
@@ -494,7 +572,9 @@ with tabs[4]:
         st.write('**Sumber:**',r['MASTER'],'→',r['SHEET'],'→ Baris',r['BARIS'],'→',r['MARKETPLACE'])
         st.write('**Alasan rekomendasi:**',r['ALASAN'])
         if pd.notna(r['MARGIN SEBELUM AFF (RP)']):
-            st.write('**1. Margin sebelum affiliate:**',rupiah(r['MARGIN MASTER (RP)']),' + ',rupiah(r['BIAYA AFF AWAL (RP)']),' = ',rupiah(r['MARGIN SEBELUM AFF (RP)']))
+            if pd.notna(r.get('PENYESUAIAN ADS (RP)')):
+                st.write('**0. Penyesuaian kategori ADS:**',f"{r['KATEGORI ADS MASTER'] or '-'} ({r['ADS MASTER (%)']:g}%) → {r['KATEGORI ADS BARU'] or '-'} ({round(r['ADS BARU (%)'],2):g}%):",rupiah(r['HARGA JUAL (RP)']),f" × ({r['ADS MASTER (%)']:g}% − {round(r['ADS BARU (%)'],2):g}%) = ",rupiah(r['PENYESUAIAN ADS (RP)']),' → L/R dipakai ',rupiah(r['MARGIN DIPAKAI (RP)']))
+            st.write('**1. Margin sebelum affiliate:**',rupiah(r['MARGIN DIPAKAI (RP)']),' + ',rupiah(r['BIAYA AFF AWAL (RP)']),' = ',rupiah(r['MARGIN SEBELUM AFF (RP)']))
             if pd.notna(r['KOMISI USULAN (%)']):
                 st.write('**2. Biaya komisi baru:**',rupiah(r['HARGA JUAL (RP)']),f" × {r['KOMISI USULAN (%)']:.0f}% = ",rupiah(r['BIAYA KOMISI USULAN (RP)']))
                 st.write('**3. Margin baru:**',rupiah(r['MARGIN SEBELUM AFF (RP)']),' − ',rupiah(r['BIAYA KOMISI USULAN (RP)']),' = ',rupiah(r['SISA MARGIN USULAN (RP)']))
@@ -505,7 +585,8 @@ with tabs[4]:
     st.subheader('Kamus kolom')
     st.dataframe(pd.DataFrame([{'KOLOM':k,'ARTI / CARA MEMBACA':v} for k,v in GUIDE.items()]),hide_index=True,width='stretch')
     st.markdown('**Status:** NAIK = kapasitas margin mendukung kenaikan; TURUNKAN = komisi awal terlalu besar; TETAP = komisi awal sudah pas dengan margin; REVIEW NONAKTIF = kapasitas margin belum cukup; VALIDASI DATA = sumber belum aman dihitung; PELUANG KHUSUS - REVIEW = hanya simulasi manual.')
-    st.latex(r'M_{sebelum}=M_{master}+C_{awal}')
+    st.latex(r'M_{dipakai}=M_{master}+Harga\times\frac{ADS_{master}-ADS_{baru}}{100}\quad(hanya\ Shopee\ yang\ ada\ di\ file\ kategori\ ADS)')
+    st.latex(r'M_{sebelum}=M_{dipakai}+C_{awal}')
     st.latex(r'C_{baru}=Harga\ Jual\times\frac{Persentase\ Komisi}{100}')
     st.latex(r'M_{baru}=M_{sebelum}-C_{baru}')
     st.latex(r'M_{baru}\geq k\cdot C_{baru}\iff C_{baru}\leq\frac{M_{sebelum}}{1+k}')
@@ -559,7 +640,7 @@ with tabs[5]:
             note=f'Semua {n} upload dan seluruh riwayat perubahan {pick} akan dihapus.'
         else:
             word='HAPUS SEMUA'
-            note=f'Semua {len(masters)} master, {len(all_runs)} upload, dan seluruh riwayat perubahan akan dihapus.'
+            note=f'Semua {len(masters)} master, {len(all_runs)} upload, seluruh riwayat perubahan, dan semua file kategori ADS akan dihapus.'
         st.warning(note)
         typed=st.text_input(f'Ketik  {word}  untuk konfirmasi',key=f'del_confirm_{what}',placeholder=word)
         if st.button('Hapus permanen',type='primary',disabled=typed.strip()!=word,key='del_btn'):

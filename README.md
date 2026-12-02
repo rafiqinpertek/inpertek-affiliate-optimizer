@@ -44,6 +44,16 @@ Setiap upload menghasilkan laporan per sheet yang disimpan bersama snapshot:
 - Audit cakupan untuk pengembang: `python cek_cakupan.py MASTER.xlsx` membaca ulang Excel secara independen dan memastikan setiap baris berisi data di setiap sheet hijau tercatat.
 - Database lama ter-upgrade otomatis (tabel `sheet_reports`, `component_rows`, kolom `items.detail`). Master lama perlu di-upload ulang untuk mendapatkan laporan.
 
+## Kategori ADS Shopee (file terpisah per toko, opsional)
+- Master: program membaca **KATEGORI ADS** dan **ADS %** tiap marketplace (judul `ADS` 10 kolom sebelum L/R; ADS % di sebelah kanannya), serta salinan tabel **14. KATEGORI ADS** yang tersimpan di dalam master (ADS-<kategori> → %). Tabel dari semua master digabung; upload master terbaru memperbarui tabel. Tabel juga bisa di-upload langsung bila ada kategori baru.
+- File KPI ADS di-upload per toko (Shopee 1 / 2 / 5; ditebak dari nama file `SHP_01`, `SHOPEE_05`, dll). Hanya sheet **bertab hijau 92D050** (aturan sama dengan master) yang berjudul `KATEGORI ADS` + `TARGET ROAS` yang dibaca; kolom SKU = `SKU MASTER` terdekat di kiri `KATEGORI ADS`, atau `SKU ADS` bila tidak ada. Sheet bernama NONAKTIF / JEDA dilewati. Baris tanpa SKU atau tanpa kategori/ROAS dilewati.
+- **ADS % baru diambil dari tabel KATEGORI ADS** berdasarkan kategori di file (sama dengan rumus master), bukan dari TARGET ROAS.
+- Hanya Shopee, hanya SKU yang ada di file: `L/R dipakai = L/R master + harga jual × (ADS % master − ADS % baru)`. SKU lain memakai L/R master apa adanya. Tokopedia tidak berubah.
+- Per toko dipakai file terbaru. SKU di beberapa toko / beberapa kategori → **ADS % terbesar** (harga Shopee di master hanya satu). Kolom KATEGORI ADS PER TOKO menunjukkan nilai tiap toko.
+- Kategori yang tidak ada di tabel, atau ADS % master belum terbaca (snapshot lama) → SKU ditahan sebagai validasi data.
+- Upload ulang file toko yang sama: ringkasan SKU baru / berubah / hilang; SKU hilang memunculkan peringatan. Tab Validasi data: daftar SKU di file ADS yang tidak ditemukan di master terpilih.
+- Tanpa file kategori ADS, hasil identik dengan versi sebelumnya (diuji di semua master contoh).
+
 ## Performa
 - Analisis komisi di-cache: hanya dihitung ulang saat data master atau pengaturan kebijakan berubah. Klik tab/filter tidak menghitung ulang semuanya.
 - File Excel/CSV dibuat **saat tombol download diklik**, tidak di setiap klik lain.
