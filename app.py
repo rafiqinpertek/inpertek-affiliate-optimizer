@@ -354,7 +354,7 @@ if st.session_state.get('sync_summary'):show_sync_summary(st.session_state.pop('
 if st.session_state.get('ads_warn'):st.warning(st.session_state.pop('ads_warn'))
 
 with st.sidebar:
-    st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v5.3</div><div class="brand-sub">Versi pembaca: '+PARSER_VERSION+'</div></div></div>',unsafe_allow_html=True)
+    st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v5.5 (lebih cepat)</div><div class="brand-sub">Versi pembaca: '+PARSER_VERSION+'</div></div></div>',unsafe_allow_html=True)
     if PERSISTENT:st.markdown('<div class="store ok"><i></i>Riwayat tersimpan permanen</div>',unsafe_allow_html=True)
     else:st.markdown('<div class="store temp"><i></i>Riwayat sementara: hilang saat app restart</div>',unsafe_allow_html=True)
     st.divider()
