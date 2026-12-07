@@ -55,11 +55,14 @@ Setiap upload menghasilkan laporan per sheet yang disimpan bersama snapshot:
 - Tanpa file kategori ADS, hasil identik dengan versi sebelumnya (diuji di semua master contoh).
 
 ## Performa
-- Analisis komisi di-cache: hanya dihitung ulang saat data master atau pengaturan kebijakan berubah. Klik tab/filter tidak menghitung ulang semuanya.
-- File Excel/CSV dibuat **saat tombol download diklik**, tidak di setiap klik lain.
-- Tabel ditampilkan per halaman (500 baris) agar halaman ringan; file download tetap berisi semua baris.
-- Pembacaan Excel hanya mengambil kolom yang dipakai setelah mapping dikenali (hasil identik dengan cara lama). Postgres memakai `COPY` untuk simpan massal.
-- Upload banyak master diproses satu per satu dengan progress bar; kotak upload dikosongkan setelah selesai agar memori server lega.
+
+- Koneksi Postgres (Neon) dipakai ulang antar-klik dan antar-proses upload; koneksi baru hanya dibuat bila koneksi lama terputus (dicek bila menganggur > 60 detik). Perintah persiapan tabel dikirim sekali per proses, dalam satu kali kirim.
+- Upload master yang isinya sama dengan snapshot terakhir dilewati tanpa membaca ulang file.
+- Tabel KATEGORI ADS dari master hanya ditulis bila ada kategori/persen yang berubah.
+- Pembaca Excel hanya mengambil kolom yang dipakai (jalur cepat), bukan seluruh isi sheet.
+- Data ke Postgres dikirim sekaligus dengan COPY; analisis di-cache dan hanya dihitung ulang bila data, kebijakan, atau file kategori ADS berubah.
+- Tabel besar ditampilkan per halaman; file download dibuat saat tombol diklik.
+- Hasil sinkron ditampilkan sebagai satu baris ringkasan + satu tabel rincian yang bisa dibuka; satu file yang gagal tidak menghentikan file lain.
 
 ## Desain
 Tema gelap indigo dengan aksen spektrum cyan–iris–magenta, font Unbounded + Manrope, panel "Spektrum rekomendasi", tab segmented control.

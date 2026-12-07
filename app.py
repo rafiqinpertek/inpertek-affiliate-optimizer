@@ -318,6 +318,39 @@ except Exception:
     else:st.error('Database sementara tidak dapat dibuka.')
     st.stop()
 if st.session_state.get('flash'):st.success(st.session_state.pop('flash'))
+
+def show_sync_summary(results):
+    """Satu baris ringkasan + satu tabel rincian yang bisa dibuka. Rincian per sheet ada di tab Mapping & histori."""
+    rows=[];warn_masters=0;n={'IMPORTED':0,'UNCHANGED':0,'NO_GREEN_SHEETS':0,'GAGAL':0}
+    for r in results:
+        stt=r.get('status');n[stt if stt in n else 'GAGAL']+=1
+        rep_=pd.DataFrame(r.get('report') or [])
+        hard=soft=0
+        if not rep_.empty and 'warning' in rep_.columns:
+            w=rep_[rep_.warning.fillna('')!=''];soft=int((w.status=='TIDAK HIJAU').sum());hard=len(w)-soft
+        if hard:warn_masters+=1
+        note=[]
+        if hard:note.append(f'{hard} sheet hijau perlu dicek')
+        if soft:note.append(f'{soft} sheet tidak hijau berisi produk')
+        if r.get('component_rows'):note.append(f"{r['component_rows']} baris komponen dilewati")
+        rows.append({'MASTER':r.get('file'),
+                     'HASIL':{'IMPORTED':'Diimpor','UNCHANGED':'Tidak berubah','NO_GREEN_SHEETS':'Tidak ada sheet hijau'}.get(stt,'Gagal dibaca'),
+                     'SHEET':(f"{r.get('validated_sheets',0)}/{r.get('green_sheets',0)}" if stt=='IMPORTED' else ''),
+                     'BARIS':(r.get('records') if stt=='IMPORTED' else None),
+                     'CATATAN VALIDASI':(r.get('issues') if stt=='IMPORTED' else None),
+                     'PERLU DICEK':'; '.join(note)})
+    parts=[f"{n['IMPORTED']} diimpor"]
+    if n['UNCHANGED']:parts.append(f"{n['UNCHANGED']} tidak berubah")
+    if n['NO_GREEN_SHEETS']:parts.append(f"{n['NO_GREEN_SHEETS']} tanpa sheet hijau")
+    if n['GAGAL']:parts.append(f"{n['GAGAL']} gagal dibaca")
+    msg=f"Sinkron selesai ({len(results)} master): "+', '.join(parts)+'.'
+    if warn_masters:msg+=f" {warn_masters} master punya sheet hijau yang perlu dicek."
+    (st.warning if (n['GAGAL'] or warn_masters) else st.success)(msg)
+    with st.expander('Rincian hasil sinkron',expanded=False):
+        st.dataframe(pd.DataFrame(rows),hide_index=True,width='stretch')
+        st.caption('Rincian per sheet ada di tab Mapping & histori → Laporan pembacaan.')
+
+if st.session_state.get('sync_summary'):show_sync_summary(st.session_state.pop('sync_summary'))
 if st.session_state.get('ads_warn'):st.warning(st.session_state.pop('ads_warn'))
 
 with st.sidebar:
@@ -336,24 +369,16 @@ with st.sidebar:
                 with open(p,'wb') as f:
                     for chunk in iter(lambda:u.read(1024*1024),b''):f.write(chunk)
                 u.seek(0);paths.append(p)
-            try:
-                results=[];bar=st.progress(0.0,text='Menyiapkan...')
-                for k,p in enumerate(paths):
-                    bar.progress(k/len(paths),text=f'Memproses {os.path.basename(p)} ({k+1}/{len(paths)})')
-                    results+=sync_many([p],DB)
-                bar.empty()
-                load_history.clear();analyze_all.clear()
-                st.session_state['upload_round']=st.session_state.get('upload_round',0)+1
-                for r in results:
-                    if r['status']=='IMPORTED':
-                        st.success(f"{r['file']}: {r['validated_sheets']}/{r['green_sheets']} sheet terverifikasi; {r['records']} baris marketplace; {r['issues']} catatan validasi"+(f"; {r['component_rows']} baris komponen/keterangan tanpa harga dilewati" if r.get('component_rows') else ''))
-                        show_report(r['file'],pd.DataFrame(r.get('report',[])))
-                    elif r['status']=='UNCHANGED':st.info(f"{r['file']}: file sama dengan snapshot terakhir; tidak diimpor ulang.")
-                    else:
-                        st.warning(f"{r['file']}: tidak ada sheet bertab hijau, tidak ada yang diproses." if r['status']=='NO_GREEN_SHEETS' else f"{r['file']}: {r['status']}")
-                        if r.get('report'):show_report(r['file'],pd.DataFrame(r['report']))
-            except Exception:
-                st.error('Impor gagal. Periksa file XLSX dan pengaturan workbook. Data sebelumnya tetap tersedia.')
+            results=[];bar=st.progress(0.0,text='Menyiapkan...')
+            for k,p in enumerate(paths):
+                bar.progress(k/len(paths),text=f'Memproses {os.path.basename(p)} ({k+1}/{len(paths)})')
+                try:results+=sync_many([p],DB)
+                except Exception:results.append({'file':os.path.basename(p),'status':'GAGAL'})   # file lain tetap diproses
+            bar.empty()
+            load_history.clear();analyze_all.clear()
+            st.session_state['upload_round']=st.session_state.get('upload_round',0)+1
+            st.session_state['sync_summary']=results
+            st.rerun()
     with st.expander('Kategori ADS Shopee (opsional)',expanded=False):
         st.caption('Satu file per toko Shopee. SKU yang ada di file memakai kategori ADS dari file; SKU yang tidak ada tetap memakai master. ADS % diambil dari tabel KATEGORI ADS (sama dengan rumus master). Upload ulang untuk toko yang sama menggantikan file lama toko itu. SKU yang ada di beberapa toko memakai ADS % terbesar. Hanya sheet bertab hijau 92D050 yang dibaca (sama seperti master).')
         _tn,_tu=ads_table_info(DB)

@@ -67,18 +67,47 @@ CHANGE_COLS=('run_id','master_id','sheet','marketplace','sku','field','old_value
 def is_postgres(target):
     return isinstance(target,str) and target.startswith(('postgres://','postgresql://'))
 
+import threading,time as _time
+_PG_SCHEMA_READY=set()      # target yang skemanya sudah disiapkan di proses ini
+_PG_POOL=threading.local()  # satu koneksi Postgres per thread, dipakai ulang antar-panggilan
+_PG_IDLE_CHECK=60           # detik: koneksi yang lama menganggur dicek dulu (Neon bisa memutus saat idle)
+
+def _pg_connect(target):
+    import psycopg
+    from psycopg.rows import dict_row
+    return psycopg.connect(target,row_factory=dict_row,connect_timeout=20,prepare_threshold=None,
+                           keepalives=1,keepalives_idle=30,keepalives_interval=10,keepalives_count=3)
+
+def _pg_get(target):
+    """Koneksi Postgres yang dipakai ulang. Membuka koneksi baru ke Neon butuh beberapa kali bolak-balik
+    jaringan (TLS + login), jadi koneksi disimpan dan hanya dibuat ulang bila terputus."""
+    pool=getattr(_PG_POOL,'cons',None)
+    if pool is None:pool=_PG_POOL.cons={}
+    con,last=pool.get(target,(None,0))
+    if con is not None and not con.closed and not con.broken:
+        if _time.time()-last<_PG_IDLE_CHECK:
+            if con.info.transaction_status!=0:con.rollback()   # 0 = IDLE: jangan bawa sisa transaksi sebelumnya
+            return con
+        try:
+            con.rollback();con.execute('SELECT 1').fetchone();con.rollback();return con
+        except Exception:
+            try:con.close()
+            except Exception:pass
+    con=_pg_connect(target)
+    if target not in _PG_SCHEMA_READY:
+        # Semua perintah persiapan tabel dikirim dalam SATU kali kirim, dan hanya sekali per proses.
+        con.execute(';\n'.join(PG_DDL));con.commit();_PG_SCHEMA_READY.add(target)
+    pool[target]=(con,_time.time())
+    return con
+
 class Database:
     """Satu antarmuka untuk SQLite (lokal/sementara) dan Postgres (Neon, permanen).
     Query ditulis dengan placeholder '?' lalu diterjemahkan otomatis untuk Postgres."""
     def __init__(self,target):
         self.kind='postgres' if is_postgres(target) else 'sqlite'
+        self.target=target
         if self.kind=='postgres':
-            import psycopg
-            from psycopg.rows import dict_row
-            self.con=psycopg.connect(target,row_factory=dict_row,connect_timeout=20,prepare_threshold=None)
-            with self.con.cursor() as cur:
-                for stmt in PG_DDL:cur.execute(stmt)
-            self.con.commit()
+            self.con=_pg_get(target)
         else:
             self.con=sqlite3.connect(target,timeout=30);self.con.row_factory=sqlite3.Row;self.con.executescript(DDL)
             cols=[r[1] for r in self.con.execute('PRAGMA table_info(items)')]
@@ -120,9 +149,17 @@ class Database:
     def commit(self):self.con.commit()
     def rollback(self):self.con.rollback()
     def close(self):
-        try:
-            if self.kind=='postgres':self.con.rollback()
-        finally:self.con.close()
+        if self.kind=='postgres':
+            # Koneksi tidak ditutup, hanya transaksinya diakhiri, supaya bisa dipakai ulang.
+            try:
+                self.con.rollback()
+                pool=getattr(_PG_POOL,'cons',{})
+                if self.target in pool:pool[self.target]=(self.con,_time.time())
+            except Exception:
+                try:self.con.close()
+                except Exception:pass
+            return
+        self.con.close()
     def query_df(self,sql,params=()):
         import pandas as pd
         cur=self.execute(sql,params)
@@ -686,7 +723,7 @@ def dup_reason(best,other):
 
 def sync_many(paths, db_path, overrides=None):
     """Independent source snapshot for each master; transaction per file. Invalid tabs skipped."""
-    overrides=overrides or {};results=[]
+    overrides=overrides or {};results=[];ads_known=None
     con=db_connect(db_path)
     for r in con.execute("SELECT master_id,sheet,map_json FROM custom_maps"):
         overrides.setdefault((r["master_id"],r["sheet"]),json.loads(r["map_json"]))
@@ -843,7 +880,10 @@ def sync_many(paths, db_path, overrides=None):
                 con.bulk_insert('component_rows',COMPONENT_COLS,[(rid,master_id,*c) for c in components])
                 try:adstab=read_ads_table_from_master(path)
                 except Exception:adstab={}
-                if adstab:save_ads_table(con,adstab,filename,now)
+                if adstab:
+                    if ads_known is None:ads_known=load_ads_table(con)
+                    changed={k:v for k,v in adstab.items() if ads_known.get(k) is None or abs(ads_known[k]-v)>1e-9}
+                    if changed:save_ads_table(con,changed,filename,now);ads_known.update(changed)
                 con.execute('INSERT INTO masters(master_id,source_name,last_hash,last_run,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(master_id) DO UPDATE SET source_name=excluded.source_name,last_hash=excluded.last_hash,last_run=excluded.last_run,updated_at=excluded.updated_at',(master_id,filename,filehash,rid,now))
                 con.executemany('INSERT INTO sheet_maps VALUES(?,?,?,?,?,?) ON CONFLICT(master_id,sheet) DO UPDATE SET map_json=excluded.map_json,status=excluded.status,reason=excluded.reason,updated_at=excluded.updated_at',[(master_id,sheet,json.dumps(mapping),status,reason,now) for sheet,mapping,status,reason in maprows])
                 if old:
