@@ -54,6 +54,13 @@ Setiap upload menghasilkan laporan per sheet yang disimpan bersama snapshot:
 - Upload ulang file toko yang sama: ringkasan SKU baru / berubah / hilang; SKU hilang memunculkan peringatan. Tab Validasi data: daftar SKU di file ADS yang tidak ditemukan di master terpilih.
 - Tanpa file kategori ADS, hasil identik dengan versi sebelumnya (diuji di semua master contoh).
 
+## File Excel hasil (dengan rumus)
+- Kolom kuning **KOMISI USULAN (%)** bisa diubah langsung di Excel (0-100). Kolom **KOMISI SARAN SISTEM (%)** menyimpan usulan asli sebagai pembanding.
+- Kolom biru berisi rumus dan ikut berubah: margin sebelum affiliate, perubahan komisi, biaya komisi, sisa margin, selisih, porsi affiliate, rasio, **STATUS SETELAH DIUBAH** (NAIK/TETAP/TURUNKAN) dan **CEK MARGIN** (AMAN / TERLALU DEKAT / DI BAWAH MARGIN MINIMUM / RUGI).
+- Sheet **RINGKASAN**: jumlah per status dan per cek margin, total biaya komisi, total sisa margin; semuanya rumus.
+- Sheet **PANDUAN**: jarak aman (x komisi) dan margin minimum yang dipakai rumus; boleh diubah dan semua sheet ikut menyesuaikan.
+- Baris yang datanya bermasalah (validasi bukan OK) tetap berupa angka biasa tanpa rumus.
+
 ## Performa
 
 - Koneksi Postgres (Neon) dipakai ulang antar-klik dan antar-proses upload; koneksi baru hanya dibuat bila koneksi lama terputus (dicek bila menganggur > 60 detik). Perintah persiapan tabel dikirim sekali per proses, dalam satu kali kirim.

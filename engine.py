@@ -121,7 +121,17 @@ class Database:
         return sql.replace('?','%s') if self.kind=='postgres' else sql
     def execute(self,sql,params=()):
         if self.kind=='postgres':
-            cur=self.con.cursor();cur.execute(self._sql(sql),params);return cur
+            import psycopg
+            fresh=self.con.info.transaction_status==0   # belum ada perintah di transaksi ini
+            try:
+                cur=self.con.cursor();cur.execute(self._sql(sql),params);return cur
+            except psycopg.OperationalError:
+                # Koneksi diputus server (mis. Neon idle). Sambung ulang dan ulangi SEKALI,
+                # hanya bila ini perintah pertama transaksi (tidak ada perubahan yang bisa hilang).
+                if not (fresh and (self.con.broken or self.con.closed)):raise
+                pool=getattr(_PG_POOL,'cons',{});pool.pop(self.target,None)
+                self.con=_pg_get(self.target)
+                cur=self.con.cursor();cur.execute(self._sql(sql),params);return cur
         return self.con.execute(sql,params)
     def executemany(self,sql,rows):
         rows=list(rows)

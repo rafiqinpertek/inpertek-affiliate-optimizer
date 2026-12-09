@@ -197,39 +197,143 @@ def render_deck(master_count,df):
 <ul class="legend">{leg}</ul>
 </section>''',unsafe_allow_html=True)
 
-def prepare_export(df):
-    """Bangun file Excel review. Dipanggil hanya saat tombol download diklik."""
+def prepare_export(df,mode='AGRESIF',min_profit=0.0):
+    """Bangun file Excel review dengan RUMUS. Kolom KOMISI USULAN (%) (kuning) bisa diubah; biaya komisi, sisa margin,
+    selisih, porsi, rasio, status, dan cek margin ikut terhitung ulang di Excel dengan rumus yang sama seperti program.
+    Dipanggil hanya saat tombol download diklik."""
+    from xlsxwriter.utility import xl_col_to_name
+    k=MODES[mode]
     file=BytesIO()
     wb=xlsxwriter.Workbook(file,{'in_memory':True,'nan_inf_to_errors':True,'strings_to_numbers':False,'strings_to_formulas':False,'strings_to_urls':False})
-    head=wb.add_format({'bold':True,'font_color':'#FFFFFF','bg_color':'#17365D','font_name':'Calibri','font_size':10,'valign':'vcenter'})
-    money=wb.add_format({'num_format':'"Rp" #,##0;[Red]("Rp" #,##0);"Rp" 0'})
+    head=wb.add_format({'bold':True,'font_color':'#FFFFFF','bg_color':'#17365D','font_name':'Calibri','font_size':10,'valign':'vcenter','text_wrap':True})
+    head_in=wb.add_format({'bold':True,'font_color':'#000000','bg_color':'#FFD966','font_name':'Calibri','font_size':10,'valign':'vcenter','text_wrap':True})
+    head_f=wb.add_format({'bold':True,'font_color':'#FFFFFF','bg_color':'#2E75B6','font_name':'Calibri','font_size':10,'valign':'vcenter','text_wrap':True})
+    money=wb.add_format({'num_format':'"Rp" #,##0;[Red]-"Rp" #,##0;"Rp" 0'})
     pct=wb.add_format({'num_format':'0.00"%"'})
+    pct_in=wb.add_format({'num_format':'0.00"%"','bg_color':'#FFF2CC','border':1,'border_color':'#BF9000','locked':False})
+    ratio=wb.add_format({'num_format':'0.00"x"'})
+    bold=wb.add_format({'bold':True})
+    inp=wb.add_format({'bg_color':'#FFF2CC','border':1,'border_color':'#BF9000','locked':False})
+    inp_money=wb.add_format({'bg_color':'#FFF2CC','border':1,'border_color':'#BF9000','num_format':'"Rp" #,##0'})
+    good=wb.add_format({'bg_color':'#E2EFDA','font_color':'#375623'});warnf=wb.add_format({'bg_color':'#FCE4D6','font_color':'#843C0C'})
+    badf=wb.add_format({'bg_color':'#F8CBAD','font_color':'#9C0006','bold':True})
+
+    # --- PANDUAN + angka kebijakan yang dipakai rumus (bisa diubah di sini)
     info=wb.add_worksheet('PANDUAN')
+    info.write(0,0,'INPERTEK AFFILIATE OPTIMIZER V5.5 - REVIEW INTERNAL (DENGAN RUMUS)',head);info.write(0,1,'',head)
     guide=[
-        ['INPERTEK AFFILIATE OPTIMIZER V5.3 - REVIEW INTERNAL'],
+        ['CARA PAKAI','Ubah angka di kolom kuning KOMISI USULAN (%) pada sheet REKOMENDASI atau KANDIDAT_REVIEW. Kolom biru (biaya komisi, sisa margin, selisih, porsi, rasio, status setelah diubah, cek margin) dan sheet RINGKASAN ikut berubah otomatis.'],
+        ['SARAN SISTEM','Kolom KOMISI SARAN SISTEM (%) menyimpan usulan asli dari dashboard sebagai pembanding; kolom ini tidak ikut berubah.'],
+        ['RUMUS','Biaya komisi = harga jual x komisi / 100. Sisa margin = margin sebelum affiliate - biaya komisi. Margin sebelum affiliate = margin dipakai (L/R master, sudah disesuaikan kategori ADS bila ada) + biaya affiliate awal.'],
+        ['CEK MARGIN','AMAN = sisa margin >= jarak aman x biaya komisi dan >= margin minimum. TERLALU DEKAT = sisa margin masih positif tetapi kurang dari jarak aman. DI BAWAH MARGIN MINIMUM / RUGI = jangan dipakai.'],
         ['SUMBER','Snapshot master diunggah; master asli tidak diubah'],
         ['PERINGATAN','BUKAN TEMPLATE UPLOAD RESMI MARKETPLACE'],
-        ['ALUR','Validasi listing & ketentuan marketplace, review, lalu susun file impor resmi'],
-        ['METODE','Asumsi dasar komisi = harga jual. Margin sebelum affiliate = margin master + biaya affiliate awal'],
-        ['BATAS','Sisa margin >= jarak aman x biaya komisi baru (1,25x / 1,5x / 2x sesuai mode), >= margin minimum, dan tidak negatif'],
-        ['KEAMANAN','Data master dan database jangan diunggah ke GitHub. Unduh hasil saat analisis selesai'],
         ['DUPLIKAT','SKU berulang antar master / sheet ditahan dari daftar kandidat'],
     ]
-    for i,row in enumerate(guide):
-        info.write_row(i,0,row,head if i==0 else None)
-    info.set_column(0,0,23);info.set_column(1,1,115);info.set_row(0,27);info.hide_gridlines(2)
+    for i,row in enumerate(guide,1):info.write_row(i,0,row)
+    pr=len(guide)+2
+    info.write(pr,0,'ANGKA KEBIJAKAN (boleh diubah)',bold)
+    info.write(pr+1,0,'JARAK AMAN (x komisi)');info.write_number(pr+1,1,k,inp);info.write(pr+1,2,f'Mode {mode}. Agresif 1,25 / Seimbang 1,5 / Konservatif 2')
+    info.write(pr+2,0,'MARGIN MINIMUM (Rp)');info.write_number(pr+2,1,float(min_profit),inp_money)
+    wb.define_name('JARAK_AMAN',f'=PANDUAN!$B${pr+2}');wb.define_name('MARGIN_MINIMUM',f'=PANDUAN!$B${pr+3}')
+    info.set_column(0,0,30);info.set_column(1,1,120,wb.add_format({'text_wrap':True,'valign':'top'}));info.set_column(2,2,45);info.set_row(0,27);info.hide_gridlines(2)
+
+    rs=wb.add_worksheet('RINGKASAN')   # diisi setelah sheet data dibuat (rumusnya merujuk ke sana)
     cand=df[(df['STATUS'].isin(['NAIK','TURUNKAN'])) & (df['VALIDASI']=='OK') & (~df['DUPLIKAT LINTAS MASTER']) & (df['KOMISI USULAN (%)']>0)]
+    FORMULA_COLS=['MARGIN SEBELUM AFF (RP)','PERUBAHAN KOMISI (POIN %)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','SELISIH MARGIN - KOMISI (RP)','PORSI AFFILIATE DARI MARGIN (%)','RASIO MARGIN / KOMISI','STATUS SETELAH DIUBAH','CEK MARGIN']
+    sheet_cols={}
     for title,sub in [('REKOMENDASI',df),('KANDIDAT_REVIEW',cand)]:
         ws=wb.add_worksheet(title)
-        fields=[c for c in sub.columns if c!='DUPLIKAT LINTAS MASTER']
-        ws.write_row(0,0,fields,head);ws.set_row(0,27)
-        for j,col in enumerate(fields):
-            fmt=money if col in MONEY else (pct if col.endswith('(%)') else None)
-            ws.set_column(j,j,55 if col in ('NAMA PRODUK','ALASAN') else 24,fmt)
-        data=sub[fields].astype(object).where(sub[fields].notna(),None)
-        for i,vals in enumerate(data.itertuples(index=False,name=None),1):
-            ws.write_row(i,0,vals)
-        ws.freeze_panes(1,5);ws.autofilter(0,0,max(len(sub),1),len(fields)-1);ws.hide_gridlines(2)
+        base=[c for c in sub.columns if c!='DUPLIKAT LINTAS MASTER']
+        fields=[]
+        for c in base:
+            if c=='KOMISI USULAN (%)':fields.append('KOMISI SARAN SISTEM (%)')
+            fields.append(c)
+            if c=='RASIO MARGIN / KOMISI':fields+=['STATUS SETELAH DIUBAH','CEK MARGIN']
+        col={c:j for j,c in enumerate(fields)};L={c:xl_col_to_name(j) for c,j in col.items()}
+        sheet_cols[title]=(L,len(sub))
+        for j,c in enumerate(fields):
+            ws.write(0,j,c,head_in if c=='KOMISI USULAN (%)' else (head_f if c in FORMULA_COLS else head))
+            fmt=pct_in if c=='KOMISI USULAN (%)' else (ratio if c=='RASIO MARGIN / KOMISI' else (money if c in MONEY else (pct if c.endswith('(%)') else None)))
+            ws.set_column(j,j,55 if c in ('NAMA PRODUK','ALASAN') else (16 if c in FORMULA_COLS or c.endswith('(%)') else 22),fmt)
+        ws.set_row(0,42)
+        recs=sub.assign(**{'KOMISI SARAN SISTEM (%)':sub['KOMISI USULAN (%)']}).reindex(columns=fields)
+        recs=recs.astype(object).where(recs.notna(),None)
+        for i,vals in enumerate(recs.itertuples(index=False,name=None),1):
+            row=dict(zip(fields,vals));n=i+1
+            formula_row=row.get('VALIDASI')=='OK' and row.get('MARGIN SEBELUM AFF (RP)') is not None and row.get('HARGA JUAL (RP)')
+            for j,c in enumerate(fields):
+                if formula_row and c in FORMULA_COLS:continue
+                v=row[c]
+                if c in ('STATUS SETELAH DIUBAH','CEK MARGIN'):v=None
+                if v is None:ws.write_blank(i,j,None)
+                else:ws.write(i,j,v)
+            if not formula_row:continue
+            U=f"{L['KOMISI USULAN (%)']}{n}";P=f"{L['HARGA JUAL (RP)']}{n}";OP=f"{L['KOMISI AWAL (%)']}{n}";OF=f"{L['BIAYA AFF AWAL (RP)']}{n}"
+            MD=f"{L['MARGIN DIPAKAI (RP)']}{n}";MB=f"{L['MARGIN SEBELUM AFF (RP)']}{n}";BI=f"{L['BIAYA KOMISI USULAN (RP)']}{n}";SI=f"{L['SISA MARGIN USULAN (RP)']}{n}"
+            # nilai awal (tampil sebelum Excel menghitung ulang) = hasil program
+            price=float(row['HARGA JUAL (RP)']);before=float(row['MARGIN SEBELUM AFF (RP)']);up=row['KOMISI USULAN (%)'];old=row['KOMISI AWAL (%)']
+            cost=price*float(up)/100 if up is not None else None;remain=before-cost if cost is not None else None
+            if cost is None:chk=''
+            elif remain<-0.01:chk='RUGI'
+            elif remain+0.01<float(min_profit):chk='DI BAWAH MARGIN MINIMUM'
+            elif cost>0 and remain+0.01<k*cost:chk='TERLALU DEKAT'
+            else:chk='AMAN'
+            stt='' if up is None or old is None else ('NAIK' if up>old else ('TURUNKAN' if up<old else 'TETAP'))
+            F={
+             'MARGIN SEBELUM AFF (RP)':(f'={MD}+{OF}',before),
+             'PERUBAHAN KOMISI (POIN %)':(f'=IF({U}="","",{U}-{OP})',(float(up)-float(old)) if up is not None and old is not None else ''),
+             'BIAYA KOMISI USULAN (RP)':(f'=IF({U}="","",{P}*{U}/100)',cost if cost is not None else ''),
+             'SISA MARGIN USULAN (RP)':(f'=IF({BI}="","",{MB}-{BI})',remain if remain is not None else ''),
+             'SELISIH MARGIN - KOMISI (RP)':(f'=IF({BI}="","",{SI}-{BI})',(remain-cost) if cost is not None else ''),
+             'PORSI AFFILIATE DARI MARGIN (%)':(f'=IF(OR({BI}="",{MB}<=0),"",{BI}/{MB}*100)',(cost/before*100) if cost is not None and before>0 else ''),
+             'RASIO MARGIN / KOMISI':(f'=IF(OR({BI}="",{BI}=0),"",{SI}/{BI})',(remain/cost) if cost else ''),
+             'STATUS SETELAH DIUBAH':(f'=IF({U}="","",IF({U}>{OP},"NAIK",IF({U}<{OP},"TURUNKAN","TETAP")))',stt),
+             'CEK MARGIN':(f'=IF({BI}="","",IF({SI}<-0.01,"RUGI",IF({SI}+0.01<MARGIN_MINIMUM,"DI BAWAH MARGIN MINIMUM",IF(AND({BI}>0,{SI}+0.01<JARAK_AMAN*{BI}),"TERLALU DEKAT","AMAN"))))',chk),
+            }
+            for c,(f,v) in F.items():
+                if c in col:ws.write_formula(i,col[c],f,None,v)
+        last=max(len(sub),1)
+        if 'KOMISI USULAN (%)' in col:
+            j=col['KOMISI USULAN (%)']
+            ws.data_validation(1,j,last,j,{'validate':'decimal','criteria':'between','minimum':0,'maximum':100,'error_title':'Komisi tidak valid','error_message':'Isi komisi 0 sampai 100 (persen).'})
+        if 'CEK MARGIN' in col:
+            j=col['CEK MARGIN']
+            for txt,f_ in (('AMAN',good),('TERLALU DEKAT',warnf),('RUGI',badf),('DI BAWAH MARGIN MINIMUM',badf)):
+                ws.conditional_format(1,j,last,j,{'type':'cell','criteria':'==','value':f'"{txt}"','format':f_})
+        ws.freeze_panes(1,5);ws.autofilter(0,0,last,len(fields)-1);ws.hide_gridlines(2)
+
+    # --- RINGKASAN: total yang ikut berubah saat komisi diubah
+    rs.write_row(0,0,['UKURAN','REKOMENDASI','KANDIDAT_REVIEW'],head)
+    def rng(sh,c):
+        L,_=sheet_cols[sh];return f"{sh}!${L[c]}:${L[c]}"
+    rowsum=[('Jumlah baris NAIK (setelah diubah)','COUNTIF',"STATUS SETELAH DIUBAH",'"NAIK"'),
+            ('Jumlah baris TETAP (setelah diubah)','COUNTIF',"STATUS SETELAH DIUBAH",'"TETAP"'),
+            ('Jumlah baris TURUNKAN (setelah diubah)','COUNTIF',"STATUS SETELAH DIUBAH",'"TURUNKAN"'),
+            ('Cek margin: AMAN','COUNTIF',"CEK MARGIN",'"AMAN"'),
+            ('Cek margin: TERLALU DEKAT','COUNTIF',"CEK MARGIN",'"TERLALU DEKAT"'),
+            ('Cek margin: DI BAWAH MARGIN MINIMUM','COUNTIF',"CEK MARGIN",'"DI BAWAH MARGIN MINIMUM"'),
+            ('Cek margin: RUGI','COUNTIF',"CEK MARGIN",'"RUGI"'),
+            ('Total biaya affiliate awal (Rp)','SUMIF',"BIAYA AFF AWAL (RP)",None),
+            ('Total biaya komisi usulan (Rp)','SUM',"BIAYA KOMISI USULAN (RP)",None),
+            ('Total margin sebelum affiliate (Rp)','SUM',"MARGIN SEBELUM AFF (RP)",None),
+            ('Total sisa margin setelah komisi usulan (Rp)','SUM',"SISA MARGIN USULAN (RP)",None)]
+    for i,(label,fn,c,crit) in enumerate(rowsum,1):
+        rs.write(i,0,label)
+        for j,sh in enumerate(('REKOMENDASI','KANDIDAT_REVIEW'),1):
+            if c not in sheet_cols[sh][0]:continue
+            r=rng(sh,c)
+            if fn=='COUNTIF':f=f'=COUNTIF({r},{crit})'
+            elif fn=='SUMIF':
+                # biaya affiliate awal hanya untuk baris yang punya komisi usulan, supaya sebanding
+                f=f'=SUMIF({rng(sh,"BIAYA KOMISI USULAN (RP)")},"<>",{r})'
+            else:f=f'=SUM({r})'
+            rs.write_formula(i,j,f,money if '(Rp)' in label else None)
+    n=len(rowsum)+1
+    rs.write(n,0,'Perubahan total biaya komisi (Rp)',bold)
+    for j,cl in ((1,'B'),(2,'C')):rs.write_formula(n,j,f'={cl}{n-2}-{cl}{n-3}',money)
+    rs.set_column(0,0,46);rs.set_column(1,2,22);rs.set_row(0,27);rs.hide_gridlines(2)
+    rs.write(n+2,0,'Semua angka di sheet ini rumus: ikut berubah saat kolom kuning KOMISI USULAN (%) diubah.')
     wb.close();return file.getvalue()
 
 REPORT_LABELS={'sheet':'SHEET','status':'STATUS','method':'CARA KOLOM DIKENALI','products':'PRODUK','ok_products':'PRODUK OK','issue_products':'PERLU VALIDASI','no_sku':'PRODUK TANPA SKU','components':'KOMPONEN / ISI PAKET','warning':'PERINGATAN','reason':'KETERANGAN'}
@@ -354,7 +458,7 @@ if st.session_state.get('sync_summary'):show_sync_summary(st.session_state.pop('
 if st.session_state.get('ads_warn'):st.warning(st.session_state.pop('ads_warn'))
 
 with st.sidebar:
-    st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v5.5 (lebih cepat)</div><div class="brand-sub">Versi pembaca: '+PARSER_VERSION+'</div></div></div>',unsafe_allow_html=True)
+    st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v5.6</div><div class="brand-sub">Versi pembaca: '+PARSER_VERSION+'</div></div></div>',unsafe_allow_html=True)
     if PERSISTENT:st.markdown('<div class="store ok"><i></i>Riwayat tersimpan permanen</div>',unsafe_allow_html=True)
     else:st.markdown('<div class="store temp"><i></i>Riwayat sementara: hilang saat app restart</div>',unsafe_allow_html=True)
     st.divider()
@@ -514,7 +618,7 @@ with tabs[0]:
     display=shown.drop(columns=['DUPLIKAT LINTAS MASTER'])
     cfg={c:st.column_config.TextColumn(c,help=GUIDE.get(c,'Periksa sumber dan satuan pada kolom ini.'),width='large' if c in ('NAMA PRODUK','ALASAN') else 'medium') for c in display.columns}
     paged_table(display,'analisis',money=MONEY,column_config=cfg,hide_index=True,width='stretch',height=480)
-    st.download_button('Download analisis lengkap (Excel)',data=partial(prepare_export,output.copy()),file_name='INPERTEK_ANALISIS_V52.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    st.download_button('Download analisis lengkap (Excel)',data=partial(prepare_export,output.copy(),mode,float(min_profit)),file_name='INPERTEK_ANALISIS_V52.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     st.caption('Angka Rupiah ditampilkan dengan pemisah ribuan Indonesia; file Excel tetap menyimpan angka numerik.')
 with tabs[1]:
     valid=output[(output.STATUS.isin(['NAIK','TURUNKAN'])) & (output.VALIDASI=='OK') & (~output['DUPLIKAT LINTAS MASTER']) & (output['KOMISI USULAN (%)']>0)].copy()
@@ -522,7 +626,7 @@ with tabs[1]:
     st.warning('Ini daftar REVIEW internal, belum format upload resmi Shopee/Tokopedia. Tidak ada keputusan otomatis yang dikirim ke marketplace.')
     view_candidate=valid[['MASTER','SHEET','BARIS','MARKETPLACE','SKU','NAMA PRODUK','KOMISI AWAL (%)','KOMISI USULAN (%)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','STATUS','ALASAN']]
     paged_table(view_candidate,'kandidat',money=['BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)'],width='stretch',hide_index=True)
-    st.download_button('Download kandidat perubahan (Excel)',partial(prepare_export,output.copy()),file_name='INPERTEK_KANDIDAT_REVIEW_V52.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    st.download_button('Download kandidat perubahan (Excel)',partial(prepare_export,output.copy(),mode,float(min_profit)),file_name='INPERTEK_KANDIDAT_REVIEW_V52.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     st.caption('Gunakan sheet KANDIDAT_REVIEW dalam Excel. SKU ambigu lintas master ditahan.')
 with tabs[2]:
     st.subheader('Validasi data dan SKU ambigu')
