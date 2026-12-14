@@ -61,6 +61,11 @@ Setiap upload menghasilkan laporan per sheet yang disimpan bersama snapshot:
 - Sheet **PANDUAN**: jarak aman (x komisi) dan margin minimum yang dipakai rumus; boleh diubah dan semua sheet ikut menyesuaikan.
 - Baris yang datanya bermasalah (validasi bukan OK) tetap berupa angka biasa tanpa rumus.
 
+## Tampilan (V5.7 "Bengkel Presisi")
+- Latar abu baja terang, panel putih, sidebar grafit gelap seperti panel kendali; aksen kuning safety untuk tombol utama dan tab aktif.
+- Warna status: Naik teal, Tetap abu, Turunkan amber, Review nonaktif merah, Validasi data abu muda.
+- Huruf Archivo (versi lebar untuk judul dan angka besar). Diatur di `.streamlit/config.toml` dan blok CSS di `app.py`; tidak memengaruhi logika.
+
 ## Performa
 
 - Koneksi Postgres (Neon) dipakai ulang antar-klik dan antar-proses upload; koneksi baru hanya dibuat bila koneksi lama terputus (dicek bila menganggur > 60 detik). Perintah persiapan tabel dikirim sekali per proses, dalam satu kali kirim.
