@@ -61,6 +61,13 @@ Setiap upload menghasilkan laporan per sheet yang disimpan bersama snapshot:
 - Sheet **PANDUAN**: jarak aman (x komisi) dan margin minimum yang dipakai rumus; boleh diubah dan semua sheet ikut menyesuaikan.
 - Baris yang datanya bermasalah (validasi bukan OK) tetap berupa angka biasa tanpa rumus.
 
+## Aturan komisi V5.8 (komisi minimum 2%)
+- Mode baru **EKSTREM** (default): sisa margin boleh sama dengan komisi (jarak aman 1x). Mode Agresif 1,25x / Seimbang 1,5x / Konservatif 2x tetap ada.
+- **Komisi paling kecil 2%** di semua mode; tidak ada lagi usulan 1%.
+- Bila batas aman produk di bawah 2%, komisi tetap diberi 2% selama **rugi per unit tidak lebih dari batas rugi (bawaan 1,5% harga jual, bisa diubah di sidebar)**; alasannya ditulis jelas (masih untung / impas / rugi Rp... dalam batas). Lebih dari itu produk **REVIEW NONAKTIF**.
+- File Excel: kolom CEK MARGIN punya label **RUGI KECIL (DALAM BATAS)**; batas rugi ada di sheet PANDUAN dan bisa diubah.
+- Angka 2% dan 0,5% ada di `engine.py` (`MIN_PCT`, `LOSS_TOLERANCE_PCT`).
+
 ## Tampilan (V5.7 "Bengkel Presisi")
 - Latar abu baja terang, panel putih, sidebar grafit gelap seperti panel kendali; aksen kuning safety untuk tombol utama dan tab aktif.
 - Warna status: Naik teal, Tetap abu, Turunkan amber, Review nonaktif merah, Validasi data abu muda.

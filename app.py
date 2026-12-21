@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 import xlsxwriter
 from functools import partial
-from engine import db_connect, sync_many, analyze, MODES, is_postgres, storage_label, delete_run, delete_master, delete_all, PARSER_VERSION, import_ads_file, load_ads_rules, list_ads_files, delete_ads_file, apply_ads, guess_store, ADS_STORES, ads_table_info, import_ads_table_file
+from engine import db_connect, sync_many, analyze, MODES, is_postgres, storage_label, delete_run, delete_master, delete_all, PARSER_VERSION, MIN_PCT, LOSS_TOLERANCE_PCT, import_ads_file, load_ads_rules, list_ads_files, delete_ads_file, apply_ads, guess_store, ADS_STORES, ads_table_info, import_ads_table_file
 
 st.set_page_config(page_title='INPERTEK | Affiliate Optimizer V5.3',page_icon='📈',layout='wide')
 
@@ -161,7 +161,7 @@ GUIDE={
 'HARGA JUAL (RP)':'Harga jual pada blok marketplace.', 'HPP (RP)':'Harga pokok dari master.',
 'KOMISI AWAL (%)':'Tarif affiliate saat snapshot master dibaca.', 'BIAYA AFF AWAL (RP)':'Biaya affiliate yang sudah tercermin pada margin master.',
 'MARGIN MASTER (RP)':'Margin setelah biaya affiliate lama menurut master.', 'MARGIN SEBELUM AFF (RP)':'Margin master + biaya affiliate lama. Biaya affiliate hanya ditambahkan kembali sekali.',
-'BATAS KOMISI (%)':'Komisi tertinggi yang membuat sisa margin tetap ≥ jarak aman × komisi (1,25x / 1,5x / 2x sesuai mode). Usulan = batas ini dibulatkan ke bawah.', 'PORSI AFFILIATE DARI MARGIN (%)':'Bagian margin sebelum affiliate yang dibayarkan ke affiliate dengan komisi usulan.', 'KOMISI USULAN (%)':'Persentase baru yang direkomendasikan.',
+'BATAS KOMISI (%)':'Komisi tertinggi yang membuat sisa margin tetap ≥ jarak aman × komisi (1x / 1,25x / 1,5x / 2x sesuai mode). Usulan = batas ini dibulatkan ke bawah, paling kecil 2% (komisi minimum) selama rugi per unit tidak lebih dari batas rugi di sidebar.', 'PORSI AFFILIATE DARI MARGIN (%)':'Bagian margin sebelum affiliate yang dibayarkan ke affiliate dengan komisi usulan.', 'KOMISI USULAN (%)':'Persentase baru yang direkomendasikan.',
 'BIAYA KOMISI USULAN (RP)':'Harga jual dikali persentase baru (asumsi basis = harga jual).',
 'SISA MARGIN USULAN (RP)':'Margin sebelum affiliate dikurangi biaya komisi baru.', 'SELISIH MARGIN - KOMISI (RP)':'Sisa margin dikurangi biaya komisi baru.',
 'PERUBAHAN KOMISI (POIN %)':'Selisih tarif usulan dengan tarif awal, dalam poin persentase.','RASIO MARGIN / KOMISI':'Rasio sisa margin terhadap biaya affiliate usulan; untuk standar minimal 1.','STATUS':'Naik/turun/tetap/nonaktif/validasi/peluang khusus sesuai perhitungan.', 'VALIDASI':'OK berarti data lolos pemeriksaan dasar, bukan verifikasi batas resmi marketplace.',
@@ -204,7 +204,7 @@ def render_deck(master_count,df):
 <ul class="legend">{leg}</ul>
 </section>''',unsafe_allow_html=True)
 
-def prepare_export(df,mode='AGRESIF',min_profit=0.0):
+def prepare_export(df,mode='EKSTREM',min_profit=0.0,loss_tol=LOSS_TOLERANCE_PCT):
     """Bangun file Excel review dengan RUMUS. Kolom KOMISI USULAN (%) (kuning) bisa diubah; biaya komisi, sisa margin,
     selisih, porsi, rasio, status, dan cek margin ikut terhitung ulang di Excel dengan rumus yang sama seperti program.
     Dipanggil hanya saat tombol download diklik."""
@@ -232,7 +232,7 @@ def prepare_export(df,mode='AGRESIF',min_profit=0.0):
         ['CARA PAKAI','Ubah angka di kolom kuning KOMISI USULAN (%) pada sheet REKOMENDASI atau KANDIDAT_REVIEW. Kolom biru (biaya komisi, sisa margin, selisih, porsi, rasio, status setelah diubah, cek margin) dan sheet RINGKASAN ikut berubah otomatis.'],
         ['SARAN SISTEM','Kolom KOMISI SARAN SISTEM (%) menyimpan usulan asli dari dashboard sebagai pembanding; kolom ini tidak ikut berubah.'],
         ['RUMUS','Biaya komisi = harga jual x komisi / 100. Sisa margin = margin sebelum affiliate - biaya komisi. Margin sebelum affiliate = margin dipakai (L/R master, sudah disesuaikan kategori ADS bila ada) + biaya affiliate awal.'],
-        ['CEK MARGIN','AMAN = sisa margin >= jarak aman x biaya komisi dan >= margin minimum. TERLALU DEKAT = sisa margin masih positif tetapi kurang dari jarak aman. DI BAWAH MARGIN MINIMUM / RUGI = jangan dipakai.'],
+        ['CEK MARGIN','AMAN = sisa margin >= jarak aman x biaya komisi dan >= margin minimum. TERLALU DEKAT = sisa margin masih positif tetapi kurang dari jarak aman. RUGI KECIL (DALAM BATAS) = rugi per unit tidak lebih dari batas rugi (dipakai untuk komisi minimum 2%). RUGI = melebihi batas rugi; jangan dipakai.'],
         ['SUMBER','Snapshot master diunggah; master asli tidak diubah'],
         ['PERINGATAN','BUKAN TEMPLATE UPLOAD RESMI MARKETPLACE'],
         ['DUPLIKAT','SKU berulang antar master / sheet ditahan dari daftar kandidat'],
@@ -240,9 +240,10 @@ def prepare_export(df,mode='AGRESIF',min_profit=0.0):
     for i,row in enumerate(guide,1):info.write_row(i,0,row)
     pr=len(guide)+2
     info.write(pr,0,'ANGKA KEBIJAKAN (boleh diubah)',bold)
-    info.write(pr+1,0,'JARAK AMAN (x komisi)');info.write_number(pr+1,1,k,inp);info.write(pr+1,2,f'Mode {mode}. Agresif 1,25 / Seimbang 1,5 / Konservatif 2')
+    info.write(pr+1,0,'JARAK AMAN (x komisi)');info.write_number(pr+1,1,k,inp);info.write(pr+1,2,f'Mode {mode}. Ekstrem 1 / Agresif 1,25 / Seimbang 1,5 / Konservatif 2')
     info.write(pr+2,0,'MARGIN MINIMUM (Rp)');info.write_number(pr+2,1,float(min_profit),inp_money)
-    wb.define_name('JARAK_AMAN',f'=PANDUAN!$B${pr+2}');wb.define_name('MARGIN_MINIMUM',f'=PANDUAN!$B${pr+3}')
+    info.write(pr+3,0,'BATAS RUGI (% harga)');info.write_number(pr+3,1,float(loss_tol),inp);info.write(pr+3,2,f'Untuk komisi minimum {MIN_PCT}%: rugi per unit sampai batas ini masih diterima')
+    wb.define_name('JARAK_AMAN',f'=PANDUAN!$B${pr+2}');wb.define_name('MARGIN_MINIMUM',f'=PANDUAN!$B${pr+3}');wb.define_name('BATAS_RUGI',f'=PANDUAN!$B${pr+4}')
     info.set_column(0,0,30);info.set_column(1,1,120,wb.add_format({'text_wrap':True,'valign':'top'}));info.set_column(2,2,45);info.set_row(0,27);info.hide_gridlines(2)
 
     rs=wb.add_worksheet('RINGKASAN')   # diisi setelah sheet data dibuat (rumusnya merujuk ke sana)
@@ -282,7 +283,7 @@ def prepare_export(df,mode='AGRESIF',min_profit=0.0):
             price=float(row['HARGA JUAL (RP)']);before=float(row['MARGIN SEBELUM AFF (RP)']);up=row['KOMISI USULAN (%)'];old=row['KOMISI AWAL (%)']
             cost=price*float(up)/100 if up is not None else None;remain=before-cost if cost is not None else None
             if cost is None:chk=''
-            elif remain<-0.01:chk='RUGI'
+            elif remain<-0.01:chk='RUGI KECIL (DALAM BATAS)' if remain+0.01>=-price*float(loss_tol)/100 else 'RUGI'
             elif remain+0.01<float(min_profit):chk='DI BAWAH MARGIN MINIMUM'
             elif cost>0 and remain+0.01<k*cost:chk='TERLALU DEKAT'
             else:chk='AMAN'
@@ -296,7 +297,7 @@ def prepare_export(df,mode='AGRESIF',min_profit=0.0):
              'PORSI AFFILIATE DARI MARGIN (%)':(f'=IF(OR({BI}="",{MB}<=0),"",{BI}/{MB}*100)',(cost/before*100) if cost is not None and before>0 else ''),
              'RASIO MARGIN / KOMISI':(f'=IF(OR({BI}="",{BI}=0),"",{SI}/{BI})',(remain/cost) if cost else ''),
              'STATUS SETELAH DIUBAH':(f'=IF({U}="","",IF({U}>{OP},"NAIK",IF({U}<{OP},"TURUNKAN","TETAP")))',stt),
-             'CEK MARGIN':(f'=IF({BI}="","",IF({SI}<-0.01,"RUGI",IF({SI}+0.01<MARGIN_MINIMUM,"DI BAWAH MARGIN MINIMUM",IF(AND({BI}>0,{SI}+0.01<JARAK_AMAN*{BI}),"TERLALU DEKAT","AMAN"))))',chk),
+             'CEK MARGIN':(f'=IF({BI}="","",IF({SI}<-0.01,IF({SI}+0.01>=-{P}*BATAS_RUGI/100,"RUGI KECIL (DALAM BATAS)","RUGI"),IF({SI}+0.01<MARGIN_MINIMUM,"DI BAWAH MARGIN MINIMUM",IF(AND({BI}>0,{SI}+0.01<JARAK_AMAN*{BI}),"TERLALU DEKAT","AMAN"))))',chk),
             }
             for c,(f,v) in F.items():
                 if c in col:ws.write_formula(i,col[c],f,None,v)
@@ -306,7 +307,7 @@ def prepare_export(df,mode='AGRESIF',min_profit=0.0):
             ws.data_validation(1,j,last,j,{'validate':'decimal','criteria':'between','minimum':0,'maximum':100,'error_title':'Komisi tidak valid','error_message':'Isi komisi 0 sampai 100 (persen).'})
         if 'CEK MARGIN' in col:
             j=col['CEK MARGIN']
-            for txt,f_ in (('AMAN',good),('TERLALU DEKAT',warnf),('RUGI',badf),('DI BAWAH MARGIN MINIMUM',badf)):
+            for txt,f_ in (('AMAN',good),('TERLALU DEKAT',warnf),('RUGI KECIL (DALAM BATAS)',warnf),('RUGI',badf),('DI BAWAH MARGIN MINIMUM',badf)):
                 ws.conditional_format(1,j,last,j,{'type':'cell','criteria':'==','value':f'"{txt}"','format':f_})
         ws.freeze_panes(1,5);ws.autofilter(0,0,last,len(fields)-1);ws.hide_gridlines(2)
 
@@ -320,6 +321,7 @@ def prepare_export(df,mode='AGRESIF',min_profit=0.0):
             ('Cek margin: AMAN','COUNTIF',"CEK MARGIN",'"AMAN"'),
             ('Cek margin: TERLALU DEKAT','COUNTIF',"CEK MARGIN",'"TERLALU DEKAT"'),
             ('Cek margin: DI BAWAH MARGIN MINIMUM','COUNTIF',"CEK MARGIN",'"DI BAWAH MARGIN MINIMUM"'),
+            ('Cek margin: RUGI KECIL (DALAM BATAS)','COUNTIF',"CEK MARGIN",'"RUGI KECIL (DALAM BATAS)"'),
             ('Cek margin: RUGI','COUNTIF',"CEK MARGIN",'"RUGI"'),
             ('Total biaya affiliate awal (Rp)','SUMIF',"BIAYA AFF AWAL (RP)",None),
             ('Total biaya komisi usulan (Rp)','SUM',"BIAYA KOMISI USULAN (RP)",None),
@@ -403,14 +405,14 @@ st.markdown('''<header class="hero">
 <div class="hero-line"></div>
 </header>''',unsafe_allow_html=True)
 @st.cache_data(show_spinner=False,max_entries=8)
-def analyze_all(db,ids,mode,min_profit,cap,target,step,max_raise,ads_key=None):
+def analyze_all(db,ids,mode,min_profit,cap,target,step,max_raise,ads_key=None,loss_tol=LOSS_TOLERANCE_PCT):
     """Analisis per baris untuk seluruh snapshot terpilih. Di-cache: hanya dihitung ulang bila data, kebijakan, atau file kategori ADS berubah."""
     base=load_items(db,ids)
     rules=load_ads_rules(db) if ads_key else {}
     rows=[]
     for r in base.to_dict('records'):
         used,info=apply_ads(r,rules)
-        result=analyze(used,mode=mode,min_profit=min_profit,max_pct=cap,target_pct=target,step=step,max_increase=max_raise)
+        result=analyze(used,mode=mode,min_profit=min_profit,max_pct=cap,target_pct=target,step=step,max_increase=max_raise,loss_tolerance_pct=loss_tol)
         if info and info.get('note'):result['reason']=info['note']+' '+result['reason']
         detail=r.get('detail') or ''
         if used.get('validation')=='ADS_MASTER_TIDAK_TERBACA':detail=(detail+'; ' if detail else '')+'ADS % Shopee master belum terbaca: upload ulang master ini'
@@ -465,7 +467,7 @@ if st.session_state.get('sync_summary'):show_sync_summary(st.session_state.pop('
 if st.session_state.get('ads_warn'):st.warning(st.session_state.pop('ads_warn'))
 
 with st.sidebar:
-    st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v5.7</div><div class="brand-sub">Versi pembaca: '+PARSER_VERSION+'</div></div></div>',unsafe_allow_html=True)
+    st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v5.9</div><div class="brand-sub">Versi pembaca: '+PARSER_VERSION+'</div></div></div>',unsafe_allow_html=True)
     if PERSISTENT:st.markdown('<div class="store ok"><i></i>Riwayat tersimpan permanen</div>',unsafe_allow_html=True)
     else:st.markdown('<div class="store temp"><i></i>Riwayat sementara: hilang saat app restart</div>',unsafe_allow_html=True)
     st.divider()
@@ -545,9 +547,11 @@ with st.sidebar:
     st.divider()
     step_header(2,'Kebijakan komisi')
     st.caption('Aturan pokok: setelah komisi baru, sisa margin selalu lebih besar dari komisi dengan jarak aman. Margin master dibaca sebagai margin bersih (sudah dikurangi komisi awal).')
-    mode=st.selectbox('Agresivitas',['AGRESIF','SEIMBANG','KONSERVATIF'],index=0,help='Jarak aman sisa margin terhadap komisi. Agresif: sisa margin ≥ 1,25x komisi. Seimbang: ≥ 1,5x. Konservatif: ≥ 2x. Komisi tiap produk disesuaikan naik/turun ke batas ini.')
+    mode=st.selectbox('Agresivitas',list(MODES),index=0,help='Jarak aman sisa margin terhadap komisi. Ekstrem: sisa margin ≥ 1x komisi. Agresif: ≥ 1,25x. Seimbang: ≥ 1,5x. Konservatif: ≥ 2x. Di semua mode komisi paling kecil 2%.')
     ratio=MODES[mode]
-    st.caption(f'Sisa margin minimal {ratio:g}x komisi, jadi komisi paling besar {1/(1+ratio):.0%} dari margin sebelum affiliate.')
+    st.caption(f'Sisa margin minimal {ratio:g}x komisi, jadi komisi paling besar {1/(1+ratio):.0%} dari margin sebelum affiliate. Komisi paling kecil {MIN_PCT}%.')
+    loss_tol=st.number_input('Batas rugi untuk komisi minimum (% harga)',min_value=0.0,max_value=5.0,value=float(LOSS_TOLERANCE_PCT),step=0.25,format='%.2f',
+        help=f'Produk dengan margin tipis tetap diberi komisi {MIN_PCT}% walaupun komisinya lebih besar dari margin, selama rugi per unit tidak lebih dari batas ini (dihitung dari harga jual). Lebih dari itu produk dinonaktifkan. Contoh 1,5: produk Rp100.000 boleh rugi maksimal Rp1.500.')
     min_profit=st.number_input('Margin minimum (Rp)',min_value=0.0,value=0.0,step=1000.0)
     cap=st.number_input('Batas komisi simulasi (%)',min_value=.5,max_value=100.0,value=30.0,step=.5)
     target=st.number_input('Target maksimum komisi (%)',min_value=.5,max_value=100.0,value=30.0,step=.5)
@@ -575,7 +579,7 @@ con.close()
 with st.spinner('Menghitung rekomendasi...'):
     _ads=list_ads_files(DB)
     ads_key=(tuple(_ads.file_id.astype(int).tolist()),ads_table_info(DB)) if not _ads.empty else None
-    full=analyze_all(DB,tuple(sorted(ids)),mode,float(min_profit),float(cap),float(target),step,max_raise,ads_key)
+    full=analyze_all(DB,tuple(sorted(ids)),mode,float(min_profit),float(cap),float(target),step,max_raise,ads_key,float(loss_tol))
     runs_all,change=load_history(DB,tuple(sorted(chosen.master_id)),int(max(ids)))
 with st.sidebar:
     step_header(3,'Filter data')
@@ -625,7 +629,7 @@ with tabs[0]:
     display=shown.drop(columns=['DUPLIKAT LINTAS MASTER'])
     cfg={c:st.column_config.TextColumn(c,help=GUIDE.get(c,'Periksa sumber dan satuan pada kolom ini.'),width='large' if c in ('NAMA PRODUK','ALASAN') else 'medium') for c in display.columns}
     paged_table(display,'analisis',money=MONEY,column_config=cfg,hide_index=True,width='stretch',height=480)
-    st.download_button('Download analisis lengkap (Excel)',data=partial(prepare_export,output.copy(),mode,float(min_profit)),file_name='INPERTEK_ANALISIS_V52.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    st.download_button('Download analisis lengkap (Excel)',data=partial(prepare_export,output.copy(),mode,float(min_profit),float(loss_tol)),file_name='INPERTEK_ANALISIS_V52.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     st.caption('Angka Rupiah ditampilkan dengan pemisah ribuan Indonesia; file Excel tetap menyimpan angka numerik.')
 with tabs[1]:
     valid=output[(output.STATUS.isin(['NAIK','TURUNKAN'])) & (output.VALIDASI=='OK') & (~output['DUPLIKAT LINTAS MASTER']) & (output['KOMISI USULAN (%)']>0)].copy()
@@ -633,7 +637,7 @@ with tabs[1]:
     st.warning('Ini daftar REVIEW internal, belum format upload resmi Shopee/Tokopedia. Tidak ada keputusan otomatis yang dikirim ke marketplace.')
     view_candidate=valid[['MASTER','SHEET','BARIS','MARKETPLACE','SKU','NAMA PRODUK','KOMISI AWAL (%)','KOMISI USULAN (%)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','STATUS','ALASAN']]
     paged_table(view_candidate,'kandidat',money=['BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)'],width='stretch',hide_index=True)
-    st.download_button('Download kandidat perubahan (Excel)',partial(prepare_export,output.copy(),mode,float(min_profit)),file_name='INPERTEK_KANDIDAT_REVIEW_V52.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    st.download_button('Download kandidat perubahan (Excel)',partial(prepare_export,output.copy(),mode,float(min_profit),float(loss_tol)),file_name='INPERTEK_KANDIDAT_REVIEW_V52.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     st.caption('Gunakan sheet KANDIDAT_REVIEW dalam Excel. SKU ambigu lintas master ditahan.')
 with tabs[2]:
     st.subheader('Validasi data dan SKU ambigu')
