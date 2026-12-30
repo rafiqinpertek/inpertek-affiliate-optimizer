@@ -61,6 +61,13 @@ Setiap upload menghasilkan laporan per sheet yang disimpan bersama snapshot:
 - Sheet **PANDUAN**: jarak aman (x komisi) dan margin minimum yang dipakai rumus; boleh diubah dan semua sheet ikut menyesuaikan.
 - Baris yang datanya bermasalah (validasi bukan OK) tetap berupa angka biasa tanpa rumus.
 
+## Acuan komisi V6.0: kolom ADS (bukan AFF)
+- **KOMISI AWAL / ADS (%)** dibaca dari **ADS %** master, **BIAYA ADS AWAL (RP)** dari nominal ADS (judul `ADS` 10 kolom sebelum L/R; ADS % di sebelah kanannya).
+- **Margin sebelum komisi = L/R + nominal ADS.** Data kolom AFF tidak dipakai dalam hitungan (kolom AFF hanya dipakai untuk memastikan posisi kolom master terbaca benar).
+- Validasi memakai ADS: `ADS % kosong`, `ADS Rp kosong`, `ADS Rp tidak sama dengan harga x ADS %`, dengan alamat sel ADS yang perlu dicek.
+- SKU Shopee di file kategori ADS: komisi awal ikut ADS % kategori baru; margin sebelum komisi tetap L/R + ADS master.
+- Versi pembaca `6.0-acuan-ads`: semua master perlu di-upload ulang sekali.
+
 ## Aturan komisi V5.8 (komisi minimum 2%)
 - Mode baru **EKSTREM** (default): sisa margin boleh sama dengan komisi (jarak aman 1x). Mode Agresif 1,25x / Seimbang 1,5x / Konservatif 2x tetap ada.
 - **Komisi paling kecil 2%** di semua mode; tidak ada lagi usulan 1%.

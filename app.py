@@ -154,13 +154,13 @@ def load_history(db,master_ids,latest_run):
         return runs,changes
     finally:con.close()
 
-MONEY=['HARGA JUAL (RP)','HPP (RP)','BIAYA AFF AWAL (RP)','MARGIN MASTER (RP)','PENYESUAIAN ADS (RP)','MARGIN DIPAKAI (RP)','MARGIN SEBELUM AFF (RP)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','SELISIH MARGIN - KOMISI (RP)']
+MONEY=['HARGA JUAL (RP)','HPP (RP)','BIAYA ADS AWAL (RP)','MARGIN MASTER (RP)','PENYESUAIAN ADS (RP)','MARGIN DIPAKAI (RP)','MARGIN SEBELUM KOMISI (RP)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','SELISIH MARGIN - KOMISI (RP)']
 GUIDE={
 'MASTER':'File master yang menjadi asal produk.','SHEET':'Worksheet hijau tempat data berasal.','BARIS':'Nomor baris pada worksheet asli.',
 'MARKETPLACE':'TOKOPEDIA mencakup TikTok Shop sesuai keputusan internal.','SKU':'Kode produk di master.','NAMA PRODUK':'Nama asli pada master.',
 'HARGA JUAL (RP)':'Harga jual pada blok marketplace.', 'HPP (RP)':'Harga pokok dari master.',
-'KOMISI AWAL (%)':'Tarif affiliate saat snapshot master dibaca.', 'BIAYA AFF AWAL (RP)':'Biaya affiliate yang sudah tercermin pada margin master.',
-'MARGIN MASTER (RP)':'Margin setelah biaya affiliate lama menurut master.', 'MARGIN SEBELUM AFF (RP)':'Margin master + biaya affiliate lama. Biaya affiliate hanya ditambahkan kembali sekali.',
+'KOMISI AWAL / ADS (%)':'Acuan komisi awal = ADS % di master (atau ADS % kategori baru bila SKU ada di file kategori ADS Shopee). Kolom AFF tidak dipakai.', 'BIAYA ADS AWAL (RP)':'Nominal ADS di master (harga jual × ADS %), dipakai sebagai acuan biaya komisi awal.',
+'MARGIN MASTER (RP)':'L/R menurut master.', 'MARGIN SEBELUM KOMISI (RP)':'Margin dipakai + nominal ADS. Ruang yang tersedia untuk komisi affiliate.',
 'BATAS KOMISI (%)':'Komisi tertinggi yang membuat sisa margin tetap ≥ jarak aman × komisi (1x / 1,25x / 1,5x / 2x sesuai mode). Usulan = batas ini dibulatkan ke bawah, paling kecil 2% (komisi minimum) selama rugi per unit tidak lebih dari batas rugi di sidebar.', 'PORSI AFFILIATE DARI MARGIN (%)':'Bagian margin sebelum affiliate yang dibayarkan ke affiliate dengan komisi usulan.', 'KOMISI USULAN (%)':'Persentase baru yang direkomendasikan.',
 'BIAYA KOMISI USULAN (RP)':'Harga jual dikali persentase baru (asumsi basis = harga jual).',
 'SISA MARGIN USULAN (RP)':'Margin sebelum affiliate dikurangi biaya komisi baru.', 'SELISIH MARGIN - KOMISI (RP)':'Sisa margin dikurangi biaya komisi baru.',
@@ -227,11 +227,11 @@ def prepare_export(df,mode='EKSTREM',min_profit=0.0,loss_tol=LOSS_TOLERANCE_PCT)
 
     # --- PANDUAN + angka kebijakan yang dipakai rumus (bisa diubah di sini)
     info=wb.add_worksheet('PANDUAN')
-    info.write(0,0,'INPERTEK AFFILIATE OPTIMIZER V5.5 - REVIEW INTERNAL (DENGAN RUMUS)',head);info.write(0,1,'',head)
+    info.write(0,0,'INPERTEK AFFILIATE OPTIMIZER V6.0 - REVIEW INTERNAL (DENGAN RUMUS)',head);info.write(0,1,'',head)
     guide=[
         ['CARA PAKAI','Ubah angka di kolom kuning KOMISI USULAN (%) pada sheet REKOMENDASI atau KANDIDAT_REVIEW. Kolom biru (biaya komisi, sisa margin, selisih, porsi, rasio, status setelah diubah, cek margin) dan sheet RINGKASAN ikut berubah otomatis.'],
         ['SARAN SISTEM','Kolom KOMISI SARAN SISTEM (%) menyimpan usulan asli dari dashboard sebagai pembanding; kolom ini tidak ikut berubah.'],
-        ['RUMUS','Biaya komisi = harga jual x komisi / 100. Sisa margin = margin sebelum affiliate - biaya komisi. Margin sebelum affiliate = margin dipakai (L/R master, sudah disesuaikan kategori ADS bila ada) + biaya affiliate awal.'],
+        ['RUMUS','Biaya komisi = harga jual x komisi / 100. Sisa margin = margin sebelum affiliate - biaya komisi. Margin sebelum komisi = margin dipakai (L/R master, sudah disesuaikan kategori ADS bila ada) + nominal ADS (acuan komisi awal; kolom AFF tidak dipakai).'],
         ['CEK MARGIN','AMAN = sisa margin >= jarak aman x biaya komisi dan >= margin minimum. TERLALU DEKAT = sisa margin masih positif tetapi kurang dari jarak aman. RUGI KECIL (DALAM BATAS) = rugi per unit tidak lebih dari batas rugi (dipakai untuk komisi minimum 2%). RUGI = melebihi batas rugi; jangan dipakai.'],
         ['SUMBER','Snapshot master diunggah; master asli tidak diubah'],
         ['PERINGATAN','BUKAN TEMPLATE UPLOAD RESMI MARKETPLACE'],
@@ -248,7 +248,7 @@ def prepare_export(df,mode='EKSTREM',min_profit=0.0,loss_tol=LOSS_TOLERANCE_PCT)
 
     rs=wb.add_worksheet('RINGKASAN')   # diisi setelah sheet data dibuat (rumusnya merujuk ke sana)
     cand=df[(df['STATUS'].isin(['NAIK','TURUNKAN'])) & (df['VALIDASI']=='OK') & (~df['DUPLIKAT LINTAS MASTER']) & (df['KOMISI USULAN (%)']>0)]
-    FORMULA_COLS=['MARGIN SEBELUM AFF (RP)','PERUBAHAN KOMISI (POIN %)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','SELISIH MARGIN - KOMISI (RP)','PORSI AFFILIATE DARI MARGIN (%)','RASIO MARGIN / KOMISI','STATUS SETELAH DIUBAH','CEK MARGIN']
+    FORMULA_COLS=['MARGIN SEBELUM KOMISI (RP)','PERUBAHAN KOMISI (POIN %)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','SELISIH MARGIN - KOMISI (RP)','PORSI AFFILIATE DARI MARGIN (%)','RASIO MARGIN / KOMISI','STATUS SETELAH DIUBAH','CEK MARGIN']
     sheet_cols={}
     for title,sub in [('REKOMENDASI',df),('KANDIDAT_REVIEW',cand)]:
         ws=wb.add_worksheet(title)
@@ -269,7 +269,7 @@ def prepare_export(df,mode='EKSTREM',min_profit=0.0,loss_tol=LOSS_TOLERANCE_PCT)
         recs=recs.astype(object).where(recs.notna(),None)
         for i,vals in enumerate(recs.itertuples(index=False,name=None),1):
             row=dict(zip(fields,vals));n=i+1
-            formula_row=row.get('VALIDASI')=='OK' and row.get('MARGIN SEBELUM AFF (RP)') is not None and row.get('HARGA JUAL (RP)')
+            formula_row=row.get('VALIDASI')=='OK' and row.get('MARGIN SEBELUM KOMISI (RP)') is not None and row.get('HARGA JUAL (RP)')
             for j,c in enumerate(fields):
                 if formula_row and c in FORMULA_COLS:continue
                 v=row[c]
@@ -277,10 +277,10 @@ def prepare_export(df,mode='EKSTREM',min_profit=0.0,loss_tol=LOSS_TOLERANCE_PCT)
                 if v is None:ws.write_blank(i,j,None)
                 else:ws.write(i,j,v)
             if not formula_row:continue
-            U=f"{L['KOMISI USULAN (%)']}{n}";P=f"{L['HARGA JUAL (RP)']}{n}";OP=f"{L['KOMISI AWAL (%)']}{n}";OF=f"{L['BIAYA AFF AWAL (RP)']}{n}"
-            MD=f"{L['MARGIN DIPAKAI (RP)']}{n}";MB=f"{L['MARGIN SEBELUM AFF (RP)']}{n}";BI=f"{L['BIAYA KOMISI USULAN (RP)']}{n}";SI=f"{L['SISA MARGIN USULAN (RP)']}{n}"
+            U=f"{L['KOMISI USULAN (%)']}{n}";P=f"{L['HARGA JUAL (RP)']}{n}";OP=f"{L['KOMISI AWAL / ADS (%)']}{n}";OF=f"{L['BIAYA ADS AWAL (RP)']}{n}"
+            MD=f"{L['MARGIN DIPAKAI (RP)']}{n}";MB=f"{L['MARGIN SEBELUM KOMISI (RP)']}{n}";BI=f"{L['BIAYA KOMISI USULAN (RP)']}{n}";SI=f"{L['SISA MARGIN USULAN (RP)']}{n}"
             # nilai awal (tampil sebelum Excel menghitung ulang) = hasil program
-            price=float(row['HARGA JUAL (RP)']);before=float(row['MARGIN SEBELUM AFF (RP)']);up=row['KOMISI USULAN (%)'];old=row['KOMISI AWAL (%)']
+            price=float(row['HARGA JUAL (RP)']);before=float(row['MARGIN SEBELUM KOMISI (RP)']);up=row['KOMISI USULAN (%)'];old=row['KOMISI AWAL / ADS (%)']
             cost=price*float(up)/100 if up is not None else None;remain=before-cost if cost is not None else None
             if cost is None:chk=''
             elif remain<-0.01:chk='RUGI KECIL (DALAM BATAS)' if remain+0.01>=-price*float(loss_tol)/100 else 'RUGI'
@@ -289,7 +289,7 @@ def prepare_export(df,mode='EKSTREM',min_profit=0.0,loss_tol=LOSS_TOLERANCE_PCT)
             else:chk='AMAN'
             stt='' if up is None or old is None else ('NAIK' if up>old else ('TURUNKAN' if up<old else 'TETAP'))
             F={
-             'MARGIN SEBELUM AFF (RP)':(f'={MD}+{OF}',before),
+             'MARGIN SEBELUM KOMISI (RP)':(f'={MD}+{OF}',before),
              'PERUBAHAN KOMISI (POIN %)':(f'=IF({U}="","",{U}-{OP})',(float(up)-float(old)) if up is not None and old is not None else ''),
              'BIAYA KOMISI USULAN (RP)':(f'=IF({U}="","",{P}*{U}/100)',cost if cost is not None else ''),
              'SISA MARGIN USULAN (RP)':(f'=IF({BI}="","",{MB}-{BI})',remain if remain is not None else ''),
@@ -323,9 +323,9 @@ def prepare_export(df,mode='EKSTREM',min_profit=0.0,loss_tol=LOSS_TOLERANCE_PCT)
             ('Cek margin: DI BAWAH MARGIN MINIMUM','COUNTIF',"CEK MARGIN",'"DI BAWAH MARGIN MINIMUM"'),
             ('Cek margin: RUGI KECIL (DALAM BATAS)','COUNTIF',"CEK MARGIN",'"RUGI KECIL (DALAM BATAS)"'),
             ('Cek margin: RUGI','COUNTIF',"CEK MARGIN",'"RUGI"'),
-            ('Total biaya affiliate awal (Rp)','SUMIF',"BIAYA AFF AWAL (RP)",None),
+            ('Total biaya ADS awal (Rp)','SUMIF',"BIAYA ADS AWAL (RP)",None),
             ('Total biaya komisi usulan (Rp)','SUM',"BIAYA KOMISI USULAN (RP)",None),
-            ('Total margin sebelum affiliate (Rp)','SUM',"MARGIN SEBELUM AFF (RP)",None),
+            ('Total margin sebelum affiliate (Rp)','SUM',"MARGIN SEBELUM KOMISI (RP)",None),
             ('Total sisa margin setelah komisi usulan (Rp)','SUM',"SISA MARGIN USULAN (RP)",None)]
     for i,(label,fn,c,crit) in enumerate(rowsum,1):
         rs.write(i,0,label)
@@ -417,10 +417,10 @@ def analyze_all(db,ids,mode,min_profit,cap,target,step,max_raise,ads_key=None,lo
         detail=r.get('detail') or ''
         if used.get('validation')=='ADS_MASTER_TIDAK_TERBACA':detail=(detail+'; ' if detail else '')+'ADS % Shopee master belum terbaca: upload ulang master ini'
         rows.append({'MASTER':r['master_name'],'SHEET':r['sheet'],'BARIS':r['source_row'],'MARKETPLACE':r['marketplace'],'SKU':r['sku'],'NAMA PRODUK':r['name'],
-                     'HARGA JUAL (RP)':r['price'],'HPP (RP)':r['hpp'],'KOMISI AWAL (%)':r['old_pct'],'BIAYA AFF AWAL (RP)':r['old_fee'],
+                     'HARGA JUAL (RP)':r['price'],'HPP (RP)':r['hpp'],'KOMISI AWAL / ADS (%)':r['old_pct'],'BIAYA ADS AWAL (RP)':r['old_fee'],
                      'KATEGORI ADS MASTER':r.get('ads_cat') or '','ADS MASTER (%)':r.get('ads_pct'),'KATEGORI ADS BARU':(info.get('kategori_baru') or '') if info else '','KATEGORI ADS PER TOKO':(info.get('stores') or '') if info else '','ADS BARU (%)':info['ads_baru'] if info else None,
                      'MARGIN MASTER (RP)':r['old_margin'],'PENYESUAIAN ADS (RP)':info.get('adjust') if info else None,'MARGIN DIPAKAI (RP)':used['old_margin'],
-                     'MARGIN SEBELUM AFF (RP)':result['margin_before'],'BATAS KOMISI (%)':result['hard_cap'],'KOMISI USULAN (%)':result['proposed_pct'],
+                     'MARGIN SEBELUM KOMISI (RP)':result['margin_before'],'BATAS KOMISI (%)':result['hard_cap'],'KOMISI USULAN (%)':result['proposed_pct'],
                      'PERUBAHAN KOMISI (POIN %)':(result['proposed_pct']-r['old_pct'] if result['proposed_pct'] is not None and r['old_pct'] is not None else None),'BIAYA KOMISI USULAN (RP)':result['proposed_fee'],'SISA MARGIN USULAN (RP)':result['margin_new'],'SELISIH MARGIN - KOMISI (RP)':result['balance'],'PORSI AFFILIATE DARI MARGIN (%)':(result['affiliate_share']*100 if result['affiliate_share'] is not None else None),
                      'RASIO MARGIN / KOMISI':(result['margin_new']/result['proposed_fee'] if result['proposed_fee'] and result['margin_new'] is not None else None),'STATUS':result['status'],'VALIDASI':used['validation'],'ALASAN':result['reason'],'SEL YANG PERLU DICEK':detail})
     return pd.DataFrame(rows)
@@ -467,7 +467,7 @@ if st.session_state.get('sync_summary'):show_sync_summary(st.session_state.pop('
 if st.session_state.get('ads_warn'):st.warning(st.session_state.pop('ads_warn'))
 
 with st.sidebar:
-    st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v5.9</div><div class="brand-sub">Versi pembaca: '+PARSER_VERSION+'</div></div></div>',unsafe_allow_html=True)
+    st.markdown('<div class="brand"><div class="brand-mark"></div><div><div class="brand-name">INPERTEK</div><div class="brand-sub">Affiliate Optimizer v6.0</div><div class="brand-sub">Versi pembaca: '+PARSER_VERSION+'</div></div></div>',unsafe_allow_html=True)
     if PERSISTENT:st.markdown('<div class="store ok"><i></i>Riwayat tersimpan permanen</div>',unsafe_allow_html=True)
     else:st.markdown('<div class="store temp"><i></i>Riwayat sementara: hilang saat app restart</div>',unsafe_allow_html=True)
     st.divider()
@@ -635,7 +635,7 @@ with tabs[1]:
     valid=output[(output.STATUS.isin(['NAIK','TURUNKAN'])) & (output.VALIDASI=='OK') & (~output['DUPLIKAT LINTAS MASTER']) & (output['KOMISI USULAN (%)']>0)].copy()
     st.metric('Kandidat perubahan yang layak DIREVIEW',len(valid))
     st.warning('Ini daftar REVIEW internal, belum format upload resmi Shopee/Tokopedia. Tidak ada keputusan otomatis yang dikirim ke marketplace.')
-    view_candidate=valid[['MASTER','SHEET','BARIS','MARKETPLACE','SKU','NAMA PRODUK','KOMISI AWAL (%)','KOMISI USULAN (%)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','STATUS','ALASAN']]
+    view_candidate=valid[['MASTER','SHEET','BARIS','MARKETPLACE','SKU','NAMA PRODUK','KOMISI AWAL / ADS (%)','KOMISI USULAN (%)','BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)','STATUS','ALASAN']]
     paged_table(view_candidate,'kandidat',money=['BIAYA KOMISI USULAN (RP)','SISA MARGIN USULAN (RP)'],width='stretch',hide_index=True)
     st.download_button('Download kandidat perubahan (Excel)',partial(prepare_export,output.copy(),mode,float(min_profit),float(loss_tol)),file_name='INPERTEK_KANDIDAT_REVIEW_V52.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     st.caption('Gunakan sheet KANDIDAT_REVIEW dalam Excel. SKU ambigu lintas master ditahan.')
@@ -706,18 +706,18 @@ with tabs[4]:
         selected_i=st.selectbox('Pilih SKU / marketplace / master',opts,format_func=lambda i:f"{output.loc[i,'MASTER']} | {output.loc[i,'SKU']} | {output.loc[i,'MARKETPLACE']} | {output.loc[i,'SHEET']} · baris {output.loc[i,'BARIS']}")
         r=output.loc[selected_i]
         a,b,c=st.columns(3)
-        a.metric('Komisi awal',f"{r['KOMISI AWAL (%)']:.2f}%" if pd.notna(r['KOMISI AWAL (%)']) else '-')
+        a.metric('Komisi awal',f"{r['KOMISI AWAL / ADS (%)']:.2f}%" if pd.notna(r['KOMISI AWAL / ADS (%)']) else '-')
         b.metric('Komisi usulan',f"{r['KOMISI USULAN (%)']:.0f}%" if pd.notna(r['KOMISI USULAN (%)']) else '-')
         c.metric('Status',r['STATUS'])
         st.write('**Sumber:**',r['MASTER'],'→',r['SHEET'],'→ Baris',r['BARIS'],'→',r['MARKETPLACE'])
         st.write('**Alasan rekomendasi:**',r['ALASAN'])
-        if pd.notna(r['MARGIN SEBELUM AFF (RP)']):
+        if pd.notna(r['MARGIN SEBELUM KOMISI (RP)']):
             if pd.notna(r.get('PENYESUAIAN ADS (RP)')):
                 st.write('**0. Penyesuaian kategori ADS:**',f"{r['KATEGORI ADS MASTER'] or '-'} ({r['ADS MASTER (%)']:g}%) → {r['KATEGORI ADS BARU'] or '-'} ({round(r['ADS BARU (%)'],2):g}%):",rupiah(r['HARGA JUAL (RP)']),f" × ({r['ADS MASTER (%)']:g}% − {round(r['ADS BARU (%)'],2):g}%) = ",rupiah(r['PENYESUAIAN ADS (RP)']),' → L/R dipakai ',rupiah(r['MARGIN DIPAKAI (RP)']))
-            st.write('**1. Margin sebelum affiliate:**',rupiah(r['MARGIN DIPAKAI (RP)']),' + ',rupiah(r['BIAYA AFF AWAL (RP)']),' = ',rupiah(r['MARGIN SEBELUM AFF (RP)']))
+            st.write('**1. Margin sebelum komisi (L/R + ADS):**',rupiah(r['MARGIN DIPAKAI (RP)']),' + ',rupiah(r['BIAYA ADS AWAL (RP)']),' = ',rupiah(r['MARGIN SEBELUM KOMISI (RP)']))
             if pd.notna(r['KOMISI USULAN (%)']):
                 st.write('**2. Biaya komisi baru:**',rupiah(r['HARGA JUAL (RP)']),f" × {r['KOMISI USULAN (%)']:.0f}% = ",rupiah(r['BIAYA KOMISI USULAN (RP)']))
-                st.write('**3. Margin baru:**',rupiah(r['MARGIN SEBELUM AFF (RP)']),' − ',rupiah(r['BIAYA KOMISI USULAN (RP)']),' = ',rupiah(r['SISA MARGIN USULAN (RP)']))
+                st.write('**3. Margin baru:**',rupiah(r['MARGIN SEBELUM KOMISI (RP)']),' − ',rupiah(r['BIAYA KOMISI USULAN (RP)']),' = ',rupiah(r['SISA MARGIN USULAN (RP)']))
                 if r['STATUS']=='PELUANG KHUSUS - REVIEW':st.warning('Peluang khusus: margin positif tetapi lebih kecil daripada biaya komisi. Tidak masuk kandidat otomatis.')
                 elif r['SELISIH MARGIN - KOMISI (RP)']>=-0.01 and pd.notna(r['RASIO MARGIN / KOMISI']):
                     st.success(f"Sisa margin {r['RASIO MARGIN / KOMISI']:.2f}x biaya komisi baru. Affiliate menerima {r['PORSI AFFILIATE DARI MARGIN (%)']:.0f}% dari margin sebelum affiliate.")

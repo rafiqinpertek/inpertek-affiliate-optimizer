@@ -423,7 +423,7 @@ def read_workbook(path):
             yield sheet,green,rows
 
 # Naikkan versi ini bila cara membaca/memetakan Excel berubah, agar file yang sama diproses ulang.
-PARSER_VERSION='5.4-kategori-ads'
+PARSER_VERSION='6.0-acuan-ads'
 
 def file_sha256(path):
     h=hashlib.sha256(PARSER_VERSION.encode()+b'|')
@@ -542,15 +542,18 @@ def assess_mapping(rows,mapping,require_nonzero=False):
     if sku_count/inspected<0.8:return False,'Kolom SKU tidak meyakinkan'
     return True,f'Terverifikasi {matched}/{checks} perhitungan ({ratio:.0%}) pada sampel'
 
-def validate(rec):
+def validate(rec,ads_found=True):
+    """V6.0: komisi awal = kolom ADS master (ADS Rp dan ADS %). Kolom AFF tidak dipakai dalam hitungan."""
     errs=[]
     if not rec['sku']:errs.append('SKU_KOSONG')
     if rec['price'] is None or rec['price']<=0:errs.append('HARGA_TIDAK_VALID')
-    if rec['old_pct'] is None or not 0<=rec['old_pct']<=100:errs.append('KOMISI_TIDAK_VALID')
-    if rec['old_fee'] is None or rec['old_fee']<0:errs.append('BIAYA_AFF_TIDAK_VALID')
+    if not ads_found:errs.append('KOLOM_ADS_TIDAK_DITEMUKAN')
+    else:
+        if rec['old_pct'] is None or not 0<=rec['old_pct']<=100:errs.append('ADS_PERSEN_TIDAK_VALID')
+        if rec['old_fee'] is None or rec['old_fee']<0:errs.append('BIAYA_ADS_TIDAK_VALID')
     if rec['old_margin'] is None:errs.append('MARGIN_TIDAK_VALID')
     if rec['hpp'] is None or rec['hpp']<0:errs.append('HPP_TIDAK_VALID')
-    if not errs and abs(rec['price']*rec['old_pct']/100-rec['old_fee'])>max(3,rec['old_fee']*0.002):errs.append('BIAYA_KOMISI_TIDAK_COCOK')
+    if not errs and abs(rec['price']*rec['old_pct']/100-rec['old_fee'])>max(3,rec['old_fee']*0.002):errs.append('BIAYA_ADS_TIDAK_COCOK')
     return 'OK' if not errs else '; '.join(errs)
 
 # ---------------------------------------------------------------------------
@@ -659,22 +662,29 @@ def diff_changes(rid, master_id, prev_rows, cur_rows):
     return change_rows
 
 MARKET_LABEL={'TOKOPEDIA':'Tokopedia','SHOPEE':'Shopee'}
-VALIDATION_TEXT={'SKU_KOSONG':'SKU kosong','HARGA_TIDAK_VALID':'harga jual kosong/0','KOMISI_TIDAK_VALID':'AFF % kosong atau di luar 0-100%',
-                 'BIAYA_AFF_TIDAK_VALID':'AFF Rp kosong/negatif','MARGIN_TIDAK_VALID':'L/R kosong','HPP_TIDAK_VALID':'HPP kosong/negatif',
-                 'BIAYA_KOMISI_TIDAK_COCOK':'AFF Rp tidak sama dengan harga x AFF %'}
+VALIDATION_TEXT={'SKU_KOSONG':'SKU kosong','HARGA_TIDAK_VALID':'harga jual kosong/0',
+                 'ADS_PERSEN_TIDAK_VALID':'ADS % kosong atau di luar 0-100%','BIAYA_ADS_TIDAK_VALID':'ADS Rp kosong/negatif',
+                 'BIAYA_ADS_TIDAK_COCOK':'ADS Rp tidak sama dengan harga x ADS %','KOLOM_ADS_TIDAK_DITEMUKAN':'kolom ADS tidak ditemukan di sheet ini (judul ADS harus 10 kolom sebelum L/R)',
+                 'MARGIN_TIDAK_VALID':'L/R kosong','HPP_TIDAK_VALID':'HPP kosong/negatif',
+                 # kode lama (snapshot sebelum V6.0)
+                 'KOMISI_TIDAK_VALID':'AFF % kosong atau di luar 0-100%','BIAYA_AFF_TIDAK_VALID':'AFF Rp kosong/negatif','BIAYA_KOMISI_TIDAK_COCOK':'AFF Rp tidak sama dengan harga x AFF %'}
 
-def cell_detail(r,mapping,market,rn,rec):
+def cell_detail(r,mapping,market,rn,rec,adscol=None):
     """Sebut alamat sel yang membuat baris ini tidak valid, mis. 'CC38 Harga jual Tokopedia kosong'."""
     p,f,rate,margin=MARKETS[market];mk=MARKET_LABEL.get(market,market);out=[]
-    for key,lbl in (('hpp','HPP'),(p,f'Harga jual {mk}'),(f,f'AFF Rp {mk}'),(rate,f'AFF % {mk}'),(margin,f'L/R {mk}')):
-        col=mapping[key];raw=r.get(col);ref=f'{col}{rn}';v=num(raw)
+    arate=(adscol or {}).get(market);afee=column_name(column_index(arate)-1) if arate else None
+    cells=[('hpp',mapping['hpp'],'HPP'),(p,mapping[p],f'Harga jual {mk}')]
+    if arate:cells+=[('ads_rp',afee,f'ADS Rp {mk}'),('ads_pct',arate,f'ADS % {mk}')]
+    cells.append((margin,mapping[margin],f'L/R {mk}'))
+    for key,col,lbl in cells:
+        raw=r.get(col);ref=f'{col}{rn}';v=num(raw)
         if _blank(raw):out.append(f'{ref} {lbl} kosong')
         elif raw==UNCALCULATED:out.append(f'{ref} {lbl} berisi rumus yang belum dihitung (buka lalu simpan ulang file di Excel)')
         elif v is None:out.append(f'{ref} {lbl} = {str(raw)[:20]}')
         elif key==p and v<=0:out.append(f'{ref} {lbl} = 0')
         elif key=='hpp' and v<0:out.append(f'{ref} {lbl} negatif')
-    if not out and 'BIAYA_KOMISI_TIDAK_COCOK' in rec['validation']:
-        out.append(f'{mapping[f]}{rn} AFF Rp {mk} tidak sama dengan {mapping[p]}{rn} x {mapping[rate]}{rn}')
+    if not out and 'BIAYA_ADS_TIDAK_COCOK' in rec['validation'] and arate:
+        out.append(f'{afee}{rn} ADS Rp {mk} tidak sama dengan {mapping[p]}{rn} x {arate}{rn}')
     if not out:out=[VALIDATION_TEXT.get(x.strip(),x.strip()) for x in rec['validation'].split(';') if x.strip()!='SKU_KOSONG']
     return '; '.join(out)
 
@@ -816,7 +826,8 @@ def sync_many(paths, db_path, overrides=None):
                 report={'position':position,'sheet':sheet,'status':'DIPROSES','method':method,'reason':reason,'components':0,'no_sku':0,'uncalculated':0,'tab_color':getattr(iterator,'tab_color',None)};reports.append(report)
                 maprows.append((sheet,mapping,'VALIDATED',reason))
                 adscol=ads_columns(sample,mapping)
-                if isinstance(iterator,SheetRows):iterator.want=set(mapping.values())|{c for c in adscol.values() if c}
+                if isinstance(iterator,SheetRows):
+                    iterator.want=set(mapping.values())|{c for c in adscol.values() if c}|{column_name(column_index(adscol[m])-1) for m in MARKETS if adscol[m]}
                 # Mode paket bundling: sheet bernama PAKET/BUNDLING berisi blok yang dipisah baris kosong.
                 # Baris pertama tiap blok = produk paket; baris di bawahnya = isi paket (bukan produk yang dijual terpisah).
                 report['long_blocks']=0;report['red_bundles']=0;report['dup_bundles']=0;bstats=report
@@ -848,13 +859,15 @@ def sync_many(paths, db_path, overrides=None):
                     for market,keys in MARKETS.items():
                         p,f,rate,margin=keys
                         rateval=num(r.get(mapping[rate]))
-                        rec={'master_id':master_id,'sheet':sheet,'source_row':rn,'marketplace':market,'sku':sku,'name':str(r.get(mapping['name'],'') or '').strip(),'hpp':num(r.get(mapping['hpp'])),'price':num(r.get(mapping[p])),'old_fee':num(r.get(mapping[f])),'old_pct':rateval*100 if rateval is not None else None,'old_margin':num(r.get(mapping[margin]))}
+                        # V6.0: acuan komisi awal = kolom ADS (nominal + persen), bukan AFF.
                         adsv=num(r.get(adscol[market])) if adscol[market] else None
+                        adsrp=num(r.get(column_name(column_index(adscol[market])-1))) if adscol[market] else None
+                        rec={'master_id':master_id,'sheet':sheet,'source_row':rn,'marketplace':market,'sku':sku,'name':str(r.get(mapping['name'],'') or '').strip(),'hpp':num(r.get(mapping['hpp'])),'price':num(r.get(mapping[p])),'old_fee':adsrp,'old_pct':adsv*100 if adsv is not None else None,'old_margin':num(r.get(mapping[margin]))}
                         rec['ads_pct']=adsv*100 if adsv is not None else None
                         rec['ads_cat']=(str(r.get(adscol['cat']) or '').strip() or None) if adscol['cat'] else None
                         rec['_blank_money']=blank_money
-                        rec['validation']=validate(dict(rec,sku='') if no_sku else rec)
-                        rec['detail']=cell_detail(r,mapping,market,rn,rec) if rec['validation']!='OK' else None
+                        rec['validation']=validate(dict(rec,sku='') if no_sku else rec,ads_found=bool(adscol[market]))
+                        rec['detail']=cell_detail(r,mapping,market,rn,rec,adscol) if rec['validation']!='OK' else None
                         if no_sku:rec['detail']=f"{mapping['sku']}{rn} SKU kosong"+('; '+rec['detail'] if rec['detail'] and rec['detail']!='SKU kosong' else '')
                         parsed.append(rec)
                         if rec['validation']!='OK':issues+=1
@@ -1253,7 +1266,9 @@ def apply_ads(rec,rules):
         return out,info
     adj=float(rec['price'])*(cur-rule['ads_pct'])/100
     info['adjust']=adj
-    out=dict(rec,old_margin=float(rec['old_margin'])+adj)
+    # V6.0: komisi awal = ADS, jadi ikut ADS baru; margin sebelum affiliate (L/R + ADS) tetap sama.
+    newp=float(rule['ads_pct'])
+    out=dict(rec,old_margin=float(rec['old_margin'])+adj,old_pct=newp,old_fee=float(rec['price'])*newp/100)
     kat_lama=rec.get('ads_cat') or '-'
     src=f"dari {rule.get('store') or 'file'}" if len(per)==1 else f"dari {rule.get('store')} (ADS terbesar dari: {stores})"
     info['note']=(f"Kategori ADS Shopee {kat_lama} ({_pct_txt(cur)}) -> {rule.get('kategori') or '-'} ({_pct_txt(rule['ads_pct'])}) {src}: "
