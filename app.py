@@ -161,7 +161,7 @@ GUIDE={
 'HARGA JUAL (RP)':'Harga jual pada blok marketplace.', 'HPP (RP)':'Harga pokok dari master.',
 'KOMISI AWAL / ADS (%)':'Acuan komisi awal = ADS % di master (atau ADS % kategori baru bila SKU ada di file kategori ADS Shopee). Kolom AFF tidak dipakai.', 'BIAYA ADS AWAL (RP)':'Nominal ADS di master (harga jual × ADS %), dipakai sebagai acuan biaya komisi awal.',
 'MARGIN MASTER (RP)':'L/R menurut master.', 'MARGIN SEBELUM KOMISI (RP)':'Margin dipakai + nominal ADS. Ruang yang tersedia untuk komisi affiliate.',
-'BATAS KOMISI (%)':'Komisi tertinggi yang membuat sisa margin tetap ≥ jarak aman × komisi (1x / 1,25x / 1,5x / 2x sesuai mode). Usulan = batas ini dibulatkan ke bawah, paling kecil 2% (komisi minimum) selama rugi per unit tidak lebih dari batas rugi di sidebar.', 'PORSI AFFILIATE DARI MARGIN (%)':'Bagian margin sebelum affiliate yang dibayarkan ke affiliate dengan komisi usulan.', 'KOMISI USULAN (%)':'Persentase baru yang direkomendasikan.',
+'BATAS KOMISI (%)':'Komisi tertinggi yang membuat sisa margin tetap ≥ jarak aman × komisi (1x / 1,25x / 1,5x / 2x sesuai mode). Usulan = batas ini dibulatkan ke bawah, paling kecil 2% (komisi minimum) selama rugi per unit tidak lebih dari batas rugi di sidebar; bila 2% tidak muat, dipakai 1%. Nonaktif hanya untuk produk yang margin sebelum affiliate-nya sudah minus.', 'PORSI AFFILIATE DARI MARGIN (%)':'Bagian margin sebelum affiliate yang dibayarkan ke affiliate dengan komisi usulan.', 'KOMISI USULAN (%)':'Persentase baru yang direkomendasikan.',
 'BIAYA KOMISI USULAN (RP)':'Harga jual dikali persentase baru (asumsi basis = harga jual).',
 'SISA MARGIN USULAN (RP)':'Margin sebelum affiliate dikurangi biaya komisi baru.', 'SELISIH MARGIN - KOMISI (RP)':'Sisa margin dikurangi biaya komisi baru.',
 'PERUBAHAN KOMISI (POIN %)':'Selisih tarif usulan dengan tarif awal, dalam poin persentase.','RASIO MARGIN / KOMISI':'Rasio sisa margin terhadap biaya affiliate usulan; untuk standar minimal 1.','STATUS':'Naik/turun/tetap/nonaktif/validasi/peluang khusus sesuai perhitungan.', 'VALIDASI':'OK berarti data lolos pemeriksaan dasar, bukan verifikasi batas resmi marketplace.',
@@ -232,7 +232,7 @@ def prepare_export(df,mode='EKSTREM',min_profit=0.0,loss_tol=LOSS_TOLERANCE_PCT)
         ['CARA PAKAI','Ubah angka di kolom kuning KOMISI USULAN (%) pada sheet REKOMENDASI atau KANDIDAT_REVIEW. Kolom biru (biaya komisi, sisa margin, selisih, porsi, rasio, status setelah diubah, cek margin) dan sheet RINGKASAN ikut berubah otomatis.'],
         ['SARAN SISTEM','Kolom KOMISI SARAN SISTEM (%) menyimpan usulan asli dari dashboard sebagai pembanding; kolom ini tidak ikut berubah.'],
         ['RUMUS','Biaya komisi = harga jual x komisi / 100. Sisa margin = margin sebelum affiliate - biaya komisi. Margin sebelum komisi = margin dipakai (L/R master, sudah disesuaikan kategori ADS bila ada) + nominal ADS (acuan komisi awal; kolom AFF tidak dipakai).'],
-        ['CEK MARGIN','AMAN = sisa margin >= jarak aman x biaya komisi dan >= margin minimum. TERLALU DEKAT = sisa margin masih positif tetapi kurang dari jarak aman. RUGI KECIL (DALAM BATAS) = rugi per unit tidak lebih dari batas rugi (dipakai untuk komisi minimum 2%). RUGI = melebihi batas rugi; jangan dipakai.'],
+        ['CEK MARGIN','AMAN = sisa margin >= jarak aman x biaya komisi dan >= margin minimum. TERLALU DEKAT = sisa margin masih positif tetapi kurang dari jarak aman. RUGI KECIL (DALAM BATAS) = rugi per unit tidak lebih dari batas rugi (dipakai untuk komisi minimum 2%). RUGI = melebihi batas rugi. Produk dengan margin awal positif tetap aktif minimal 1%; nonaktif hanya bila margin sudah minus dari awal.'],
         ['SUMBER','Snapshot master diunggah; master asli tidak diubah'],
         ['PERINGATAN','BUKAN TEMPLATE UPLOAD RESMI MARKETPLACE'],
         ['DUPLIKAT','SKU berulang antar master / sheet ditahan dari daftar kandidat'],
@@ -549,9 +549,9 @@ with st.sidebar:
     st.caption('Aturan pokok: setelah komisi baru, sisa margin selalu lebih besar dari komisi dengan jarak aman. Margin master dibaca sebagai margin bersih (sudah dikurangi komisi awal).')
     mode=st.selectbox('Agresivitas',list(MODES),index=0,help='Jarak aman sisa margin terhadap komisi. Ekstrem: sisa margin ≥ 1x komisi. Agresif: ≥ 1,25x. Seimbang: ≥ 1,5x. Konservatif: ≥ 2x. Di semua mode komisi paling kecil 2%.')
     ratio=MODES[mode]
-    st.caption(f'Sisa margin minimal {ratio:g}x komisi, jadi komisi paling besar {1/(1+ratio):.0%} dari margin sebelum affiliate. Komisi paling kecil {MIN_PCT}%.')
+    st.caption(f'Sisa margin minimal {ratio:g}x komisi, jadi komisi paling besar {1/(1+ratio):.0%} dari margin sebelum affiliate. Komisi minimum {MIN_PCT}%, turun ke 1% bila {MIN_PCT}% tidak muat; nonaktif hanya bila margin sudah minus.')
     loss_tol=st.number_input('Batas rugi untuk komisi minimum (% harga)',min_value=0.0,max_value=5.0,value=float(LOSS_TOLERANCE_PCT),step=0.25,format='%.2f',
-        help=f'Produk dengan margin tipis tetap diberi komisi {MIN_PCT}% walaupun komisinya lebih besar dari margin, selama rugi per unit tidak lebih dari batas ini (dihitung dari harga jual). Lebih dari itu produk dinonaktifkan. Contoh 1,5: produk Rp100.000 boleh rugi maksimal Rp1.500.')
+        help=f'Produk dengan margin tipis tetap diberi komisi {MIN_PCT}% walaupun komisinya lebih besar dari margin, selama rugi per unit tidak lebih dari batas ini (dihitung dari harga jual). Lebih dari itu komisi diturunkan ke 1% (tetap aktif). Nonaktif hanya untuk margin yang sudah minus dari awal. Contoh 1,5: produk Rp100.000 boleh rugi maksimal Rp1.500.')
     min_profit=st.number_input('Margin minimum (Rp)',min_value=0.0,value=0.0,step=1000.0)
     cap=st.number_input('Batas komisi simulasi (%)',min_value=.5,max_value=100.0,value=30.0,step=.5)
     target=st.number_input('Target maksimum komisi (%)',min_value=.5,max_value=100.0,value=30.0,step=.5)
@@ -731,7 +731,7 @@ with tabs[4]:
     st.latex(r'M_{baru}=M_{sebelum}-C_{baru}')
     st.latex(r'M_{baru}\geq k\cdot C_{baru}\iff C_{baru}\leq\frac{M_{sebelum}}{1+k}')
     st.latex(r'k=1{,}25\ (agresif),\quad 1{,}5\ (seimbang),\quad 2\ (konservatif)')
-    st.caption('Setiap produk disesuaikan ke batas komisinya (kelipatan 1%, dibulatkan ke bawah): naik bila di bawah, turun bila di atas, tetap bila sudah pas, nonaktif bila 1% pun tidak muat.')
+    st.caption('Setiap produk disesuaikan ke batas komisinya (kelipatan 1%, dibulatkan ke bawah): naik bila di bawah, turun bila di atas, tetap bila sudah pas, 1% bila 2% tidak muat, nonaktif hanya bila margin sudah minus dari awal.')
     st.caption('Tarif komisi rekomendasi selalu kelipatan 1%. Basis komisi diasumsikan harga jual dan wajib diperiksa terhadap ketentuan marketplace aktual.')
 with tabs[5]:
     st.subheader('Laporan pembacaan master')

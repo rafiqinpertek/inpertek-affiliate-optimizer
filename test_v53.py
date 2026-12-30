@@ -1,4 +1,4 @@
-"""Uji algoritma komisi (V5.8: mode EKSTREM, komisi minimum 2%, batas rugi (bawaan 1,5% harga, bisa diubah di sidebar)). Jalankan: python test_v53.py"""
+"""Uji algoritma komisi (V5.9: 2% -> 1% bila tidak muat, nonaktif hanya margin minus; mode EKSTREM, komisi minimum 2%, batas rugi (bawaan 1,5% harga, bisa diubah di sidebar)). Jalankan: python test_v53.py"""
 import math, random
 from engine import analyze, MODES, MIN_PCT, LOSS_TOLERANCE_PCT
 
@@ -16,16 +16,15 @@ def check(r, kw):
     tol_rp = price * kw.get('loss_tolerance_pct', LOSS_TOLERANCE_PCT) / 100
     if out['status'] == 'REVIEW NONAKTIF':
         if mp > 0 and before < mp: return out
-        remain2 = before - price * MIN_PCT / 100
-        # nonaktif hanya bila komisi minimum pun melewati batas rugi (atau margin minimum)
-        assert remain2 + 0.01 < (mp if mp > 0 else -tol_rp), ('nonaktif padahal komisi minimum masih dalam batas', r, kw, out)
+        # V5.9: nonaktif hanya bila margin sudah minus dari awal (atau batas komisi < 1%)
+        assert before < -0.01 or limit < 1, ('nonaktif padahal margin tidak minus', r, kw, out)
         return out
     p = out['proposed_pct']; cost = price * p / 100; remain = before - cost
-    assert p >= MIN_PCT - 1e-9, ('ada usulan di bawah komisi minimum', r, kw, out)
+    assert p >= 1 - 1e-9, ('ada usulan di bawah komisi minimum', r, kw, out)
     if out['status'] != 'TETAP': assert p == int(p) and p <= limit + 1e-9, (r, kw, out)
     if out.get('floor_applied'):
-        assert p == MIN_PCT, (r, kw, out)
-        assert remain + 0.01 >= (mp if mp > 0 else -tol_rp), ('rugi melebihi batas', r, kw, out)
+        assert p in (1, MIN_PCT), (r, kw, out)
+        if p == MIN_PCT: assert remain + 0.01 >= (mp if mp > 0 else -tol_rp), ('rugi melebihi batas', r, kw, out)
         # komisi minimum hanya dipakai bila batas aman memang di bawah 2%
         assert math.floor(min(limit, max(before, 0) / (1 + k) * 100 / price, (before - mp) * 100 / price) + 1e-9) < MIN_PCT, (r, kw, out)
         return out
@@ -65,9 +64,10 @@ def test_examples():
     assert analyze(rec(100000, 0, 1600))['proposed_pct'] == 2
     # Margin Rp1.400: rugi Rp600 (0,6% harga) -> masih boleh dengan batas 1,5%
     assert analyze(rec(100000, 0, 1400))['proposed_pct'] == 2                          # rugi Rp600 (0,6%) <= 1,5%
-    assert analyze(rec(100000, 0, 1400), loss_tolerance_pct=0.5)['status'] == 'REVIEW NONAKTIF'   # batas 0,5% -> nonaktif
+    assert analyze(rec(100000, 0, 1400), loss_tolerance_pct=0.5)['proposed_pct'] == 1   # V5.9: 2% lewat batas -> 1%, tetap aktif
     assert analyze(rec(100000, 0, 600))['proposed_pct'] == 2                           # rugi Rp1.400 (1,4%) <= 1,5%
-    assert analyze(rec(100000, 0, 400))['status'] == 'REVIEW NONAKTIF'                 # rugi Rp1.600 (1,6%) > 1,5%
+    assert analyze(rec(100000, 0, 400))['proposed_pct'] == 1                           # V5.9: 2% rugi 1,6% > 1,5% -> pakai 1%
+    assert analyze(rec(100000, 3, 400))['status'] == 'TURUNKAN'                        # margin positif tidak dinonaktifkan
     # Komisi awal 3% dengan margin Rp2.000 -> turun ke 2% (impas)
     out = analyze(rec(100000, 3, 2000)); assert out['status'] == 'TURUNKAN' and out['proposed_pct'] == 2
     # Margin minus -> nonaktif

@@ -572,7 +572,7 @@ def validate(rec,ads_found=True):
 #   TETAP bila sudah tepat, NONAKTIF bila komisi 1% pun tidak memenuhi jarak aman.
 # ---------------------------------------------------------------------------
 MODES={'EKSTREM':1.00,'AGRESIF':1.25,'SEIMBANG':1.50,'KONSERVATIF':2.00}
-MIN_PCT=2            # komisi paling kecil yang diberikan: tidak ada usulan 1%
+MIN_PCT=2            # komisi minimum; bila 2% tidak muat, pakai 1% (V5.9). Nonaktif hanya bila margin sudah minus dari awal
 LOSS_TOLERANCE_PCT=1.5  # demi komisi minimum, rugi per unit boleh sampai 1,5% harga jual; lebih dari itu -> nonaktif (bisa diubah di sidebar)
 
 def _rp(v):
@@ -599,17 +599,21 @@ def analyze(rec, mode='EKSTREM', min_profit=0, max_pct=30, target_pct=30, step=1
     out.update(safe_cap=cap,hard_cap=cap)
     cap_i=math.floor(cap+1e-9);eps=1e-8
     floor=False
-    if cap_i<floor_pct and limit+eps>=floor_pct:
-        # Batas aman di bawah komisi minimum: berikan komisi minimum bila rugi per unit masih dalam toleransi.
-        cost_f=price*floor_pct/100;remain_f=before-cost_f
-        allowed=(remain_f+0.01>=min_profit) if min_profit>0 else (remain_f+0.01>=-price*tol/100)
-        if not allowed:
-            if before<=0:why=f'margin sebelum affiliate {_rp(before)} sudah tidak positif'
-            else:why=f'margin sebelum affiliate hanya {_rp(before)}'
-            loss=-remain_f
-            out.update(status='REVIEW NONAKTIF',reason=f'Komisi minimum {floor_pct:g}% ({_rp(cost_f)}) membuat rugi {_rp(loss)} per unit ({_pct_txt(loss/price*100)} harga), melebihi batas rugi {_pct_txt(tol)}; {why}. Produk dinonaktifkan dari affiliate.')
+    if cap_i<floor_pct and limit+eps>=1:
+        # Batas aman di bawah komisi minimum.
+        # V5.9: margin sebelum affiliate sudah minus dari awal -> review nonaktif.
+        #       Selain itu coba komisi minimum (2%); bila rugi melewati batas, turun ke 1% (tetap aktif).
+        if before<-0.01:
+            out.update(status='REVIEW NONAKTIF',reason=f'Margin sebelum affiliate {_rp(before)} sudah minus dari awal; produk direview untuk dinonaktifkan dari affiliate.')
             return out
-        floor=True;cap=floor_pct;cap_i=int(round(floor_pct));out.update(hard_cap=cap)
+        def _ok(p):
+            rf=before-price*p/100
+            return (rf+0.01>=min_profit) if min_profit>0 else (rf+0.01>=-price*tol/100)
+        pick=None
+        for p in ([floor_pct] if limit+eps>=floor_pct else [])+[1.0]:
+            if _ok(p):pick=p;break
+        if pick is None:pick=1.0   # margin masih positif: tetap 1%, tidak dinonaktifkan
+        floor=True;floor_pct=pick;cap=pick;cap_i=int(round(pick));out.update(hard_cap=cap)
     elif cap_i<1:
         out.update(status='REVIEW NONAKTIF',reason=f'Margin sebelum affiliate {_rp(before)} terlalu tipis: komisi 1% pun membuat sisa margin kurang dari {k:g}x komisi.')
         return out
@@ -628,16 +632,16 @@ def analyze(rec, mode='EKSTREM', min_profit=0, max_pct=30, target_pct=30, step=1
         reason='Komisi awal sudah pas dengan margin produk; tidak perlu diubah.'
     cost=price*new/100;remain=before-cost
     if floor:
-        if remain+0.01<-price*tol/100 or (min_profit>0 and remain+0.01<min_profit):
-            out.update(status='VALIDASI DATA',reason='Pemeriksaan akhir perlindungan margin gagal');return out
+        pass   # V5.9: margin positif selalu tetap aktif minimal 1%
     elif remain<-0.01 or remain+0.01<k*cost or remain+0.01<min_profit:
         out.update(status='VALIDASI DATA',reason='Pemeriksaan akhir perlindungan margin gagal');return out
     status='NAIK' if new>old+eps else ('TURUNKAN' if new<old-eps else 'TETAP')
     if floor:
         if remain>0.5:extra=f'sisa margin {_rp(remain)} lebih kecil dari {k:g}x komisi {_rp(cost)}, tetapi masih untung'
         elif remain>=-0.5:extra='impas (sisa margin Rp 0)'
-        else:extra=f'rugi {_rp(-remain)} per unit ({_pct_txt(-remain/price*100)} harga), masih dalam batas rugi {_pct_txt(tol)}'
-        reason=f'Komisi minimum {floor_pct:g}% diberlakukan ({_rp(cost)}): {extra}.'
+        elif -remain<=price*tol/100+0.01:extra=f'rugi {_rp(-remain)} per unit ({_pct_txt(-remain/price*100)} harga), masih dalam batas rugi {_pct_txt(tol)}'
+        else:extra=f'rugi {_rp(-remain)} per unit ({_pct_txt(-remain/price*100)} harga); tetap aktif di 1% karena margin awal masih positif'
+        reason=(f'Komisi minimum {floor_pct:g}% diberlakukan' if floor_pct>=MIN_PCT else f'Komisi {MIN_PCT}% tidak muat; komisi diturunkan ke {floor_pct:g}% supaya tetap aktif')+f' ({_rp(cost)}): {extra}.'
         if status=='TURUNKAN':reason=f'Komisi awal {old:g}% terlalu besar untuk margin produk; '+reason[0].lower()+reason[1:]
     elif status!='TETAP' or old>0:
         reason+=f' Sisa margin {_rp(remain)} = {remain/cost:.2f}x komisi {_rp(cost)}.' if cost>0 else ''
